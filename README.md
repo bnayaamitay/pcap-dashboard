@@ -59,6 +59,7 @@ python -m pytest -v
 | `tests/test_analyzer.py` | Tests against the results of the manual part |
 | `tests/test_flows.py` | V2 flow tests on the assignment 2 recordings, checked against Wireshark |
 | `tests/test_features.py` | V2 feature tests (per-direction values checked with tshark) |
+| `docs/flow_features_he.md` | Hebrew write-up of V2 for the assignment 2 report (flow definition, features, screenshot list) |
 | `captures/` | The capture files we used (`הקלטה 1-6`: assignment 1; `scenario1-3`: assignment 2, part B) |
 
 ## What the dashboard shows
