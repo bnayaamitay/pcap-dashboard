@@ -12,8 +12,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from features import WINDOW, basic_features, first_packets  # noqa: E402
-from flows import find_flows, packets_of_flow  # noqa: E402
+from features import (EXTRA_FEATURES, WINDOW, basic_features, extra_features,  # noqa: E402
+                      first_packets, json_messages)
+from flows import find_flows, flow_payload, packets_of_flow  # noqa: E402
 from pcap_analyzer import analyze_pcap  # noqa: E402
 
 CAPTURES = ROOT / "captures"
@@ -90,3 +91,82 @@ def test_long_flow_is_cut_to_30_packets():
     assert f["bytes_c2s"] + f["bytes_s2c"] == pk["length"].head(WINDOW).sum()
     assert f["duration"] == pytest.approx(pk["time"].iloc[WINDOW - 1] - pk["time"].iloc[0])
     assert f["duration"] < big.duration
+
+
+# ---------------------------------------------------------------------------
+# Our own features (section 13)
+# ---------------------------------------------------------------------------
+
+def extras_of(name):
+    """extra_features() of every flow in a recording: [(features, note), ...]."""
+    analysis = analyze_pcap(CAPTURES / name)
+    flows, packets = find_flows(analysis)
+    return [extra_features(packets_of_flow(packets, row.flow), flow_payload(analysis, row))
+            for _, row in flows.iterrows()]
+
+
+def test_every_extra_feature_has_an_explanation():
+    features, _ = extras_of("scenario1_server_only.pcapng")[0]
+    assert set(features) == set(EXTRA_FEATURES)
+    for what, why in EXTRA_FEATURES.values():
+        assert what and why
+
+
+def test_scenario1_application_features():
+    """Same calc request twice, then a different one; the second answer is from the cache."""
+    (f, note), = extras_of("scenario1_server_only.pcapng")
+    assert note is None
+    assert (f["messages_c2s"], f["messages_s2c"]) == (3, 3)
+    assert f["repeated_requests"] == 1 and f["cache_hits"] == 1
+    assert f["error_responses"] == 0 and f["modes"] == "calc: 3"
+    # request -> response frames 4->6, 8->10, 12->14 (times from tshark)
+    expected = ((0.0018862 - 0.0004343) + (0.0048789 - 0.0046617)
+                + (0.0052982 - 0.0051023)) / 3 * 1000
+    assert f["mean_response_ms"] == pytest.approx(expected, abs=0.002)
+    # request, response, request, response, request, response: 5 turns, bursts of 1
+    assert f["direction_changes"] == 5 and f["max_burst"] == 1
+    assert f["outcome"] == "closed" and f["syn_attempts"] == 1
+
+
+def test_scenario2_cache_saves_a_request_to_the_server():
+    (client_proxy, _), (proxy_server, _) = extras_of("scenario2_server_proxy.pcapng")
+    assert client_proxy["messages_c2s"] == 3 and client_proxy["repeated_requests"] == 1
+    assert client_proxy["cache_hits"] == 1
+    # the repeated request never reached the server
+    assert proxy_server["messages_c2s"] == 2 and proxy_server["repeated_requests"] == 0
+    assert client_proxy["modes"] == "calc: 2, gpt: 1"
+
+
+def test_scenario3_refused_flow_and_error():
+    results = extras_of("scenario3_server_down.pcapng")
+    refused, note = results[4]
+    assert refused["outcome"] == "refused" and refused["syn_attempts"] == 5
+    assert refused["direction_changes"] == 0 and refused["payload_ratio_s2c_c2s"] is None
+    assert refused["messages_c2s"] is None and note == "no application data in this flow"
+    # the client's last request: answered by the proxy with an error, after the retries
+    last, _ = results[3]
+    assert last["error_responses"] == 1 and last["mean_response_ms"] > 2000
+    # the request answered from the proxy's cache while the server was down
+    assert results[2][0]["cache_hits"] == 1
+
+
+def test_encrypted_flow_has_no_application_features():
+    """V1 recording 3: TLS flows are not our protocol; metadata features still work."""
+    analysis = analyze_pcap(CAPTURES / "הקלטה 3.pcapng")
+    flows, packets = find_flows(analysis)
+    tls = flows[flows["app_protocol"] == "TLS"].iloc[0]
+    f, note = extra_features(packets_of_flow(packets, tls.flow), flow_payload(analysis, tls))
+    assert "not our JSON-lines protocol" in note
+    assert f["messages_c2s"] is None
+    assert f["direction_changes"] >= 0 and f["outcome"] in {"open", "closed", "reset"}
+
+
+def test_json_message_split_over_two_segments():
+    """TCP is a byte stream: a message counts once, at the frame of its last byte."""
+    data = b'{"mode": "calc", "data": {"expr": "1+1"}}\n{"mode": "ca'
+    cut = 20
+    chunks = [(0, cut, 7, 1.0), (cut, len(data), 9, 1.5)]
+    messages = json_messages(data, chunks)
+    assert len(messages) == 1                     # the second line is not complete
+    assert messages[0]["frame"] == 9 and messages[0]["time"] == 1.5
+    assert messages[0]["json"]["data"] == {"expr": "1+1"}
