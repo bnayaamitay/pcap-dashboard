@@ -202,6 +202,16 @@ def forget_selections() -> None:
         st.session_state.pop(key, None)
 
 
+# Another capture was chosen: a selected row number would point at a different row of
+# the new capture (or past its end), so every selection, and the TCP stream attached to
+# the next AI question, starts empty.
+capture_id = (analysis.file_name, summary["packet_count"], summary["start"])
+if st.session_state.get("capture_id") != capture_id:
+    forget_selections()
+    st.session_state.pop("ai_stream", None)
+    st.session_state["capture_id"] = capture_id
+
+
 # The bottom tab bar (style.css turns this segmented control into a floating glass bar)
 page = st.segmented_control(
     "Section", list(PAGES), format_func=lambda k: PAGES[k][0], default="overview",
