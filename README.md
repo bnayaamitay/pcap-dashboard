@@ -51,11 +51,15 @@ python -m pytest -v
 | `pcap_analyzer.py` | Reading the capture, TCP reassembly, HTTP parsing, request↔response matching, TLS SNI extraction |
 | `ai_assistant.py` | Building the AI context, the prompt, calling Gemini, and verifying the evidence |
 | `charts.py` | Charts (Plotly) |
-| `app.py` | Dashboard UI (Streamlit) |
+| `app.py` | Dashboard UI (Streamlit), including the bottom tab bar and its icons |
+| `style.css` | Apple-style look: frosted-glass cards, sidebar and floating tab bar |
+| `.streamlit/config.toml` | Theme colours and font |
 | `tests/test_analyzer.py` | Tests against the results of the manual part |
 | `captures/` | The capture files we used |
 
 ## What the dashboard shows
+
+The tabs are switched from a floating bar at the bottom of the page, one icon per tab. Only the open tab is drawn, and a row selected in a table is cleared when you move to another tab.
 
 | Tab | Content |
 |---|---|
@@ -69,7 +73,7 @@ python -m pytest -v
 
 ## How the AI part works
 
-1. **The AI does not receive the PCAP file.** Our code extracts the data and sends only structured JSON: a capture summary, the transactions table, TLS connections, and the selected stream. The stream attached to a question is determined by a number written in the question ("stream 23") or by the row selected in the TCP Streams tab.
+1. **The AI does not receive the PCAP file.** Our code extracts the data and sends only structured JSON: a capture summary, the transactions table, TLS connections, and the selected stream. The stream attached to a question is determined by a number written in the question ("stream 23") or by the last row selected in the TCP Streams tab (the Ask AI tab shows which stream will be included, with a button to leave it out).
 2. **Precomputed facts** (`precomputed_facts`): the slowest request, status code counts, requests per host, and more are computed in Python, so the model doesn't need to do calculations over long tables.
 3. **Structured output**: the model returns JSON with `answer`, `evidence`, `confidence`, and `caveats`.
 4. **Evidence verification**: for every frame the model cites, we check that it exists and that the timestamp matches. ✅ / ⚠️ / ❌ are shown, and if any evidence is wrong the confidence drops to low.

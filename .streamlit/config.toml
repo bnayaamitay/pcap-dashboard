@@ -1,0 +1,13 @@
+# Apple-style light theme (colours from Apple's system palette)
+[theme]
+base = "light"
+primaryColor = "#0071E3"
+backgroundColor = "#F5F5F7"
+secondaryBackgroundColor = "#EDEDF2"
+textColor = "#1D1D1F"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+baseRadius = "12px"
+borderColor = "#E3E3E8"
+
+[client]
+toolbarMode = "minimal"

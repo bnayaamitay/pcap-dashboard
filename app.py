@@ -6,13 +6,16 @@ Run with:   streamlit run app.py
 Layout
 ------
 Sidebar  : choose a capture (from the captures/ folder or upload), AI settings.
-Tabs     : Overview | Packets | HTTP Transactions | TCP Streams | Ask AI | Exposure Report
+Tab bar  : Overview | Packets | HTTP Transactions | TCP Streams | Ask AI | Exposure Report
+           (a floating iOS-style bar at the bottom; only the open tab is drawn)
+Look     : style.css (Apple-style glass) + .streamlit/config.toml (theme colours)
 """
 
 from __future__ import annotations
 
 import re
 import tempfile
+from urllib.parse import quote
 from pathlib import Path
 
 import pandas as pd
@@ -28,6 +31,52 @@ load_dotenv(override=True)      # reads GEMINI_API_KEY from .env (re-read on eve
 CAPTURES_DIR = Path(__file__).parent / "captures"
 
 st.set_page_config(page_title="PCAP Dashboard", page_icon="📡", layout="wide")
+
+# ---------------------------------------------------------------------------
+# Look: Apple-style glass (style.css) and the bottom tab bar with one icon per tab
+# ---------------------------------------------------------------------------
+
+# key -> (label in the bar, title on the page, SVG icon drawn with 24x24 strokes)
+PAGES = {
+    "overview": ("Overview", "Overview",
+                 '<path d="M3.5 20.5h17"/><rect x="5" y="11" width="3.2" height="7" rx="1"/>'
+                 '<rect x="10.4" y="5" width="3.2" height="13" rx="1"/>'
+                 '<rect x="15.8" y="8.5" width="3.2" height="9.5" rx="1"/>'),
+    "packets": ("Packets", "Packets",
+                '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>'),
+    "http": ("HTTP", "HTTP Transactions",
+             '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/>'
+             '<path d="M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5Z"/>'),
+    "tcp": ("TCP", "TCP Streams",
+            '<path d="M4 8h15m-4-4 4 4-4 4"/><path d="M20 16H5m4-4-4 4 4 4"/>'),
+    "ai": ("Ask AI", "Ask AI",
+           '<path d="M11 3.5l1.8 4.7 4.7 1.8-4.7 1.8L11 16.5l-1.8-4.7L4.5 10l4.7-1.8Z"/>'
+           '<path d="M18 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8Z"/>'),
+    "exposure": ("Exposure", "Exposure Report",
+                 '<path d="M12 3l7.5 3v5.5c0 4.6-3.1 8.3-7.5 9.5-4.4-1.2-7.5-4.9-7.5-9.5V6Z"/>'
+                 '<path d="M12 8v5M12 16.3v.2"/>'),
+}
+
+
+def _icon_url(paths: str) -> str:
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" '
+           f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{paths}</svg>')
+    return f'url("data:image/svg+xml,{quote(svg)}")'
+
+
+def inject_style() -> None:
+    """style.css, plus one icon per tab and the position of the sliding pill behind the open tab."""
+    css = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
+    rules = [f".st-key-page [role=radiogroup] {{ --tab-n: {len(PAGES)}; }}"]
+    for i, (_, _, icon) in enumerate(PAGES.values(), start=1):
+        rules.append(f'.st-key-page button[role="radio"]:nth-of-type({i}) {{ --icon: {_icon_url(icon)}; }}')
+        rules.append(f'.st-key-page [role=radiogroup]:has(button:nth-of-type({i})[aria-checked="true"])'
+                     f' {{ --tab-i: {i - 1}; }}')
+    icon_css = "\n".join(rules)
+    st.html(f"<style>{css}\n{icon_css}</style>")
+
+
+inject_style()
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +118,7 @@ def format_bytes(n: float) -> str:
 # ---------------------------------------------------------------------------
 
 with st.sidebar:
-    st.header("📂 Capture file")
+    st.header("Capture file")
     source = st.radio("Source", ["captures/ folder", "Upload a file"], horizontal=True)
     analysis: CaptureAnalysis | None = None
     try:
@@ -88,7 +137,7 @@ with st.sidebar:
         st.error(f"Could not read the capture: {exc}")
 
     st.divider()
-    st.header("🤖 AI settings")
+    st.header("AI settings")
     api_key = get_api_key()
     if api_key:
         st.success("Gemini API key loaded from .env")
@@ -104,7 +153,8 @@ with st.sidebar:
                                      "Turn off to see how the model does on its own.")
 
 if analysis is None:
-    st.title("📡 PCAP Dashboard")
+    st.markdown('<p class="eyebrow">PCAP Dashboard</p>', unsafe_allow_html=True)
+    st.title("Network capture analysis")
     st.write("Choose or upload a capture file in the sidebar to begin.")
     st.stop()
 
@@ -117,7 +167,8 @@ transactions = analysis.transactions
 # Header metrics (items 24)
 # ---------------------------------------------------------------------------
 
-st.title(f"📡 {analysis.file_name}")
+st.markdown('<p class="eyebrow">PCAP Dashboard</p>', unsafe_allow_html=True)
+st.title(analysis.file_name)
 c = st.columns(6)
 c[0].metric("Packets", f"{summary['packet_count']:,}")
 c[1].metric("Duration", f"{summary['duration_s']:.3f} s")
@@ -127,14 +178,29 @@ c[4].metric("HTTP transactions", summary["http_transactions"])
 c[5].metric("Protocols", len(summary["protocols"]))
 st.caption(f"**Start:** {summary['start']}  ·  **End:** {summary['end']}  (local time)")
 
-tabs = st.tabs(["📊 Overview", "📦 Packets", "🌐 HTTP Transactions", "🔗 TCP Streams",
-                "🤖 Ask AI", "🔓 Exposure Report"])
+
+
+def forget_selections() -> None:
+    """
+    Called when another tab is opened: rows picked in the tables are cleared, so
+    nothing stays selected when the user comes back to a tab. (Only the open tab
+    is drawn, so Streamlit would also drop them; this makes it explicit.)
+    """
+    for key in ("tx_table", "stream_table"):
+        st.session_state.pop(key, None)
+
+
+# The bottom tab bar (style.css turns this segmented control into a floating glass bar)
+page = st.segmented_control(
+    "Section", list(PAGES), format_func=lambda k: PAGES[k][0], default="overview",
+    required=True, key="page", on_change=forget_selections, label_visibility="collapsed")
+st.subheader(PAGES[page][1])
 
 # ---------------------------------------------------------------------------
 # Tab 1 - Overview (items 25, 26)
 # ---------------------------------------------------------------------------
 
-with tabs[0]:
+if page == "overview":
     st.plotly_chart(charts.traffic_over_time(packets), width="stretch")
 
     left, right = st.columns([1, 1])
@@ -162,7 +228,7 @@ with tabs[0]:
 # Tab 2 - Packet list with interactive filters
 # ---------------------------------------------------------------------------
 
-with tabs[1]:
+if page == "packets":
     st.caption("Like Wireshark's display filters: combine protocol, address and port filters.")
     f1, f2, f3 = st.columns([2, 2, 1])
     protocols = f1.multiselect("Protocol", sorted(packets["protocol"].unique()))
@@ -188,7 +254,7 @@ with tabs[1]:
 # Tab 3 - HTTP transactions (items 27-29)
 # ---------------------------------------------------------------------------
 
-with tabs[2]:
+if page == "http":
     if transactions.empty:
         st.info("No clear-text HTTP traffic was found in this capture. "
                 "(HTTPS traffic is encrypted, so its requests cannot be read.)")
@@ -227,7 +293,7 @@ with tabs[2]:
 
             req_col, resp_col = st.columns(2)
             with req_col:
-                st.markdown("**➡️ Request (client → server)**")
+                st.markdown("**Request** (client → server)")
                 st.write(f"`{tx['client_ip']}:{tx['client_port']}` → "
                          f"`{tx['server_ip']}:{tx['server_port']}` · TCP stream {tx['stream']}")
                 st.write(f"Version: `{tx['http_version']}` · "
@@ -243,7 +309,7 @@ with tabs[2]:
                     st.markdown("Request body:")
                     st.code(tx["request_body"])
             with resp_col:
-                st.markdown("**⬅️ Response (server → client)**")
+                st.markdown("**Response** (server → client)")
                 if pd.notna(tx["response_frame"]):
                     st.write(f"Content-Type: `{tx['content_type']}` · "
                              f"Content-Length: `{tx['content_length']}` · "
@@ -264,7 +330,7 @@ with tabs[2]:
 # Tab 4 - TCP streams ("Follow TCP stream" view)
 # ---------------------------------------------------------------------------
 
-with tabs[3]:
+if page == "tcp":
     if streams.empty:
         st.info("No TCP streams in this capture.")
     else:
@@ -293,13 +359,6 @@ with tabs[3]:
 
 HEBREW_LETTER = re.compile(r"[֐-׿]")
 LATIN_LETTER = re.compile(r"[A-Za-z]")
-
-# The question box picks its direction from the first letter typed
-# (unicode-bidi: plaintext), so Hebrew is typed right-to-left immediately.
-st.markdown("""<style>
-[data-testid="stChatInput"] textarea { unicode-bidi: plaintext; text-align: start; }
-</style>""", unsafe_allow_html=True)
-
 
 def is_rtl(text: str) -> bool:
     """
@@ -339,10 +398,30 @@ def stream_for_question(text: str) -> int | None:
     return selected if selected in known else None    # may be left from another capture
 
 
-with tabs[4]:
+if page == "ai":
     # st.chat_input enables its send button while typing (no need to click outside
-    # the box) and sends on Enter.
-    question = st.chat_input("Ask anything about this capture (any language)…")
+    # the box) and sends on Enter. Inside a container it stays in the page instead of
+    # being pinned to the bottom, where the tab bar is. (Its RTL typing is in style.css.)
+    # The stream attached to the next question is a chip inside the question box (like an
+    # attached file), so it is clear what the AI will get. ✕ detaches it.
+    # (A stream number written in the question, e.g. "stream 23", still wins.)
+    chosen_stream = st.session_state.get("ai_stream")
+    known_streams = set(streams["stream"]) if not streams.empty else set()
+    if chosen_stream not in known_streams:
+        st.caption(":material/link_off: No TCP stream attached. To attach one, select a row in the "
+                   "TCP tab, or write its number in the question (\"stream 23\").")
+
+    with st.container(key="ask_box", gap=None):
+        if chosen_stream in known_streams:
+            chip_info = describe_stream(analysis, chosen_stream)
+            with st.container(horizontal=True, vertical_alignment="center", gap="small",
+                              width="content", key="stream_chip"):
+                st.markdown(f":material/link: **TCP stream {chosen_stream}** · "
+                            f"`{chip_info['client']}` → `{chip_info['server']}`")
+                st.button("✕", key="clear_ai_stream", type="tertiary",
+                          help="Detach: don't send this stream with the question",
+                          on_click=lambda: st.session_state.pop("ai_stream", None))
+        question = st.chat_input("Ask anything about this capture (any language)…")
 
     if question:
         selected_stream = stream_for_question(question)
@@ -395,8 +474,8 @@ with tabs[4]:
 # Tab 6 - Exposure report (creative feature)
 # ---------------------------------------------------------------------------
 
-with tabs[5]:
-    st.markdown("### What could an eavesdropper on this network learn?")
+if page == "exposure":
+    st.markdown("#### What could an eavesdropper on this network learn?")
     st.caption("Compares what is readable in clear-text HTTP with what is still visible "
                "in encrypted HTTPS traffic (the topic of parts 19–22).")
 
@@ -406,7 +485,7 @@ with tabs[5]:
 
     left, right = st.columns(2)
     with left:
-        st.markdown("#### 🔓 Readable in clear-text HTTP")
+        st.markdown("##### Readable in clear-text HTTP")
         if transactions.empty:
             st.success("No clear-text HTTP requests — page contents and form data were not exposed.")
         else:
@@ -432,7 +511,7 @@ with tabs[5]:
             st.dataframe(pd.DataFrame(exposed), hide_index=True, width="stretch")
 
     with right:
-        st.markdown("#### 🔒 Still visible in encrypted HTTPS")
+        st.markdown("##### Still visible in encrypted HTTPS")
         tls = streams[streams["app_protocol"] == "TLS"] if not streams.empty else streams
         if tls.empty:
             st.info("No TLS connections in this capture.")
@@ -450,7 +529,7 @@ with tabs[5]:
     problems = transactions[transactions["status"].isna() | (transactions["status"] >= 400)] \
         if not transactions.empty else transactions
     if not problems.empty:
-        st.markdown("#### 🚨 HTTP problems")
+        st.markdown("##### HTTP problems")
         st.dataframe(problems[["id", "request_frame", "response_frame", "method", "host",
                                "path", "status", "reason"]],
                      hide_index=True, width="stretch")
