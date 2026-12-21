@@ -78,7 +78,15 @@ PHONE_RE = re.compile(r"(?<![\d.])(?:\+972|0)(?:[-\s]?\d){8,9}(?![\d.])")
 
 
 def mask_personal_data(text: str) -> str:
-    """Replace e-mail addresses and phone numbers with placeholders."""
+    """
+    Hide personal data before text is sent to an external service.
+
+    Args:
+        text: any text (e.g. the JSON context).
+    Returns:
+        The text with e-mail addresses replaced by <EMAIL-MASKED> and Israeli
+        phone numbers by <PHONE-MASKED>.
+    """
     text = EMAIL_RE.sub("<EMAIL-MASKED>", text)
     return PHONE_RE.sub("<PHONE-MASKED>", text)
 
@@ -88,7 +96,14 @@ def mask_personal_data(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _clean(value):
-    """Make pandas / numpy values JSON-serialisable (NaN -> None, numpy -> python)."""
+    """
+    Make a pandas / numpy value JSON-serialisable.
+
+    Args:
+        value: a value from a data frame.
+    Returns:
+        None for NaN, a plain Python number for a numpy number, else the value itself.
+    """
     if isinstance(value, float) and pd.isna(value):
         return None
     if hasattr(value, "item"):          # numpy scalar
@@ -97,7 +112,14 @@ def _clean(value):
 
 
 def _transaction_for_context(tx: pd.Series) -> dict:
-    """Compact version of one HTTP transaction for the model."""
+    """
+    A compact version of one HTTP transaction for the model.
+
+    Args:
+        tx: one row of analysis.transactions.
+    Returns:
+        A JSON-ready dict (long fields such as the URI and the body are cut).
+    """
     return {
         "id": _clean(tx["id"]),
         "tcp_stream": _clean(tx["stream"]),
@@ -125,134 +147,240 @@ def _transaction_for_context(tx: pd.Series) -> dict:
     }
 
 
-def _packet_fact(p: pd.Series) -> dict:
-    """One packet's size facts (time_s = seconds from the start of the capture)."""
-    return {"frame": int(p["frame"]), "length_bytes": int(p["length"]),
-            "time_s": round(float(p["rel_time"]), 6),
-            "src": p["src"], "dst": p["dst"], "protocol": p["protocol"]}
+def _packet_fact(packet: pd.Series) -> dict:
+    """
+    The size facts of one packet.
+
+    Args:
+        packet: one row of the packet table.
+    Returns:
+        frame, length_bytes, time_s (seconds from the start of the capture), src, dst, protocol.
+    """
+    return {"frame": int(packet["frame"]), "length_bytes": int(packet["length"]),
+            "time_s": round(float(packet["rel_time"]), 6),
+            "src": packet["src"], "dst": packet["dst"], "protocol": packet["protocol"]}
+
+
+def _packet_size_facts(packets: pd.DataFrame) -> dict:
+    """
+    The largest, the smallest and the 5 largest packets (useful for every
+    capture, including ones without HTTP).
+
+    Args:
+        packets: the packet table.
+    Returns:
+        largest_packet, smallest_packet and top_5_largest_packets, or {} for no packets.
+    """
+    if packets.empty:
+        return {}
+    return {
+        "largest_packet": _packet_fact(packets.loc[packets["length"].idxmax()]),
+        "smallest_packet": _packet_fact(packets.loc[packets["length"].idxmin()]),
+        "top_5_largest_packets": [_packet_fact(packet) for _, packet
+                                  in packets.nlargest(5, "length").iterrows()],
+    }
+
+
+def _request_text(tx: pd.Series) -> str:
+    """The request of a transaction as short text, e.g. "GET httpbin.org/forms/post"."""
+    return f"{tx['method']} {tx['host']}{tx['path']}"
+
+
+def _timed_transaction(tx: pd.Series) -> dict:
+    """An answered transaction with its frames and response time (for slowest / fastest)."""
+    return {"id": int(tx["id"]), "request_frame": int(tx["request_frame"]),
+            "response_frame": int(tx["response_frame"]),
+            "response_time_ms": float(tx["response_time_ms"]),
+            "request": _request_text(tx)}
+
+
+def _response_time_facts(transactions: pd.DataFrame) -> dict:
+    """
+    The slowest and the fastest answered transaction, and the average response time.
+
+    Args:
+        transactions: the HTTP transactions table.
+    Returns:
+        slowest_transaction, fastest_transaction and average_response_time_ms,
+        or {} when no request was answered.
+    """
+    answered = transactions.dropna(subset=["response_time_ms"])
+    if answered.empty:
+        return {}
+    return {
+        "slowest_transaction": _timed_transaction(answered.loc[answered["response_time_ms"].idxmax()]),
+        "fastest_transaction": _timed_transaction(answered.loc[answered["response_time_ms"].idxmin()]),
+        "average_response_time_ms": round(float(answered["response_time_ms"].mean()), 3),
+    }
+
+
+def _http_count_facts(transactions: pd.DataFrame) -> dict:
+    """
+    Counts per status code, host and method, the errors and the unanswered requests.
+
+    Args:
+        transactions: the HTTP transactions table.
+    Returns:
+        status_code_counts, requests_per_host, requests_per_method, http_errors
+        (status 400 and up) and requests_without_response.
+    """
+    return {
+        "status_code_counts": {str(int(status)): int(count) for status, count
+                               in transactions["status"].dropna().value_counts().items()},
+        "requests_per_host": {host: int(count) for host, count
+                              in transactions["host"].value_counts().items()},
+        "requests_per_method": {method: int(count) for method, count
+                                in transactions["method"].value_counts().items()},
+        "http_errors": [
+            {"id": int(tx["id"]), "status": int(tx["status"]), "request_frame": int(tx["request_frame"]),
+             "response_frame": int(tx["response_frame"]), "request": _request_text(tx)}
+            for _, tx in transactions[transactions["status"] >= 400].iterrows()],
+        "requests_without_response": [
+            {"id": int(tx["id"]), "request_frame": int(tx["request_frame"]),
+             "request": _request_text(tx), "tcp_stream": int(tx["stream"])}
+            for _, tx in transactions[transactions["response_frame"].isna()].iterrows()],
+    }
 
 
 def compute_facts(analysis: CaptureAnalysis) -> dict:
-    """Facts computed exactly by Python, so the model does not have to."""
-    facts: dict = {}
+    """
+    Facts computed exactly by Python, so the model does not have to count or compare.
 
-    # Packet sizes: useful for every capture, including ones without HTTP.
-    packets = analysis.packets
-    if not packets.empty:
-        facts["largest_packet"] = _packet_fact(packets.loc[packets["length"].idxmax()])
-        facts["smallest_packet"] = _packet_fact(packets.loc[packets["length"].idxmin()])
-        facts["top_5_largest_packets"] = [
-            _packet_fact(p) for _, p in packets.nlargest(5, "length").iterrows()]
-
-    tx = analysis.transactions
-    if tx.empty:
+    Args:
+        analysis: the analysed capture.
+    Returns:
+        Packet-size facts, then (if there is HTTP) the number of transactions,
+        response-time facts and counts; without HTTP, a note that says so.
+    """
+    facts = _packet_size_facts(analysis.packets)
+    transactions = analysis.transactions
+    if transactions.empty:
         facts["note"] = "No HTTP (clear-text) transactions were found in this capture."
         return facts
-
-    answered = tx.dropna(subset=["response_time_ms"])
-    facts["http_transaction_count"] = int(len(tx))
-
-    if not answered.empty:
-        slowest = answered.loc[answered["response_time_ms"].idxmax()]
-        fastest = answered.loc[answered["response_time_ms"].idxmin()]
-        facts["slowest_transaction"] = {
-            "id": int(slowest["id"]), "request_frame": int(slowest["request_frame"]),
-            "response_frame": int(slowest["response_frame"]),
-            "response_time_ms": float(slowest["response_time_ms"]),
-            "request": f"{slowest['method']} {slowest['host']}{slowest['path']}"}
-        facts["fastest_transaction"] = {
-            "id": int(fastest["id"]), "request_frame": int(fastest["request_frame"]),
-            "response_frame": int(fastest["response_frame"]),
-            "response_time_ms": float(fastest["response_time_ms"]),
-            "request": f"{fastest['method']} {fastest['host']}{fastest['path']}"}
-        facts["average_response_time_ms"] = round(float(answered["response_time_ms"].mean()), 3)
-
-    facts["status_code_counts"] = {
-        str(int(k)): int(v) for k, v in tx["status"].dropna().value_counts().items()}
-    facts["requests_per_host"] = {k: int(v) for k, v in tx["host"].value_counts().items()}
-    facts["requests_per_method"] = {k: int(v) for k, v in tx["method"].value_counts().items()}
-    facts["http_errors"] = [
-        {"id": int(r["id"]), "status": int(r["status"]), "request_frame": int(r["request_frame"]),
-         "response_frame": int(r["response_frame"]), "request": f"{r['method']} {r['host']}{r['path']}"}
-        for _, r in tx[tx["status"] >= 400].iterrows()]
-    facts["requests_without_response"] = [
-        {"id": int(r["id"]), "request_frame": int(r["request_frame"]),
-         "request": f"{r['method']} {r['host']}{r['path']}", "tcp_stream": int(r["stream"])}
-        for _, r in tx[tx["response_frame"].isna()].iterrows()]
+    facts["http_transaction_count"] = int(len(transactions))
+    facts.update(_response_time_facts(transactions))
+    facts.update(_http_count_facts(transactions))
     return facts
 
 
-def describe_stream(analysis: CaptureAnalysis, stream_index: int) -> dict:
-    """Deterministic description of one TCP stream (used for 'what happened in stream X')."""
-    row = analysis.streams[analysis.streams["stream"] == stream_index].iloc[0]
-    timeline = stream_timeline(analysis, stream_index)
-    flags = timeline["tcp_flags"]
+def _stream_events(stream: pd.Series, timeline: pd.DataFrame) -> list[str]:
+    """
+    What happened on a TCP connection, in plain sentences.
 
-    handshake = (flags.str.fullmatch("SYN").any() and flags.str.fullmatch("SYN, ACK").any())
+    Args:
+        stream: one row of analysis.streams.
+        timeline: its packets (from stream_timeline).
+    Returns:
+        Sentences about the handshake, and how the connection ended (FIN, RST, or still open).
+    """
+    flags = timeline["tcp_flags"]
+    fin_count, rst_count = int(stream["fin"]), int(stream["rst"])
+    handshake = flags.str.fullmatch("SYN").any() and flags.str.fullmatch("SYN, ACK").any()
     events = []
     if handshake:
         events.append("TCP three-way handshake (SYN, SYN-ACK, ACK) was captured")
     else:
         events.append("No complete handshake in the capture (connection started before the capture or was cut)")
-    if int(row["fin"]):
-        events.append(f"Connection closed with FIN ({int(row['fin'])} FIN packets)")
-    if int(row["rst"]):
+    if fin_count:
+        events.append(f"Connection closed with FIN ({fin_count} FIN packets)")
+    if rst_count:
         rst_frames = timeline[flags.str.contains("RST")]["frame"].tolist()
         events.append(f"Connection reset with RST in frames {rst_frames}")
-    if not int(row["fin"]) and not int(row["rst"]):
+    if not fin_count and not rst_count:
         events.append("No FIN/RST seen - connection was still open when the capture ended")
+    return events
 
-    tx = analysis.transactions
-    stream_tx = tx[tx["stream"] == stream_index] if not tx.empty else tx
 
+def _packet_list(timeline: pd.DataFrame) -> list[dict]:
+    """The first MAX_STREAM_PACKETS_IN_CONTEXT packets of a stream, as JSON-ready dicts."""
+    return [
+        {"frame": int(packet.frame), "rel_time": round(float(packet.rel_time), 6),
+         "direction": packet.direction, "flags": packet.tcp_flags,
+         "payload_len": int(packet.payload_len), "info": packet.info}
+        for packet in timeline.head(MAX_STREAM_PACKETS_IN_CONTEXT).itertuples()
+    ]
+
+
+def describe_stream(analysis: CaptureAnalysis, stream_index: int) -> dict:
+    """
+    A description of one TCP stream, computed by code (used for "what happened in stream X").
+
+    Args:
+        analysis: the analysed capture.
+        stream_index: the stream number.
+    Returns:
+        Its endpoints, protocol, sizes, frames and times, the events (handshake,
+        FIN / RST), the ids of its HTTP transactions and its packet list.
+    """
+    stream = analysis.streams[analysis.streams["stream"] == stream_index].iloc[0]
+    timeline = stream_timeline(analysis, stream_index)
+    transactions = analysis.transactions
+    stream_transactions = (transactions[transactions["stream"] == stream_index]
+                           if not transactions.empty else transactions)
     return {
         "tcp_stream": int(stream_index),
-        "client": row["client"], "server": row["server"],
-        "application_protocol": row["app_protocol"],
-        "tls_server_name_sni": row["sni"],
-        "packets": int(row["packets"]), "bytes": int(row["bytes"]),
-        "client_payload_bytes": int(row["client_payload_bytes"]),
-        "server_payload_bytes": int(row["server_payload_bytes"]),
-        "first_frame": int(row["first_frame"]), "last_frame": int(row["last_frame"]),
-        "start_s": round(float(row["start_rel"]), 6), "duration_s": round(float(row["duration"]), 6),
-        "events": events,
-        "http_transaction_ids": [int(i) for i in stream_tx["id"]] if not stream_tx.empty else [],
+        "client": stream["client"], "server": stream["server"],
+        "application_protocol": stream["app_protocol"],
+        "tls_server_name_sni": stream["sni"],
+        "packets": int(stream["packets"]), "bytes": int(stream["bytes"]),
+        "client_payload_bytes": int(stream["client_payload_bytes"]),
+        "server_payload_bytes": int(stream["server_payload_bytes"]),
+        "first_frame": int(stream["first_frame"]), "last_frame": int(stream["last_frame"]),
+        "start_s": round(float(stream["start_rel"]), 6),
+        "duration_s": round(float(stream["duration"]), 6),
+        "events": _stream_events(stream, timeline),
+        "http_transaction_ids": ([int(tx_id) for tx_id in stream_transactions["id"]]
+                                 if not stream_transactions.empty else []),
         "packets_truncated": len(timeline) > MAX_STREAM_PACKETS_IN_CONTEXT,
-        "packet_list": [
-            {"frame": int(p.frame), "rel_time": round(float(p.rel_time), 6),
-             "direction": p.direction, "flags": p.tcp_flags,
-             "payload_len": int(p.payload_len), "info": p.info}
-            for p in timeline.head(MAX_STREAM_PACKETS_IN_CONTEXT).itertuples()
-        ],
+        "packet_list": _packet_list(timeline),
     }
+
+
+def _summary_for_context(summary: dict) -> dict:
+    """The capture summary under the names the model sees (start_time, protocol_packet_counts...)."""
+    return {
+        "file": summary["file"], "packet_count": summary["packet_count"],
+        "start_time": summary["start"], "end_time": summary["end"],
+        "duration_s": summary["duration_s"],
+        "total_bytes": summary["total_bytes"], "protocol_packet_counts": summary["protocols"],
+        "tcp_stream_count": summary["tcp_streams"], "likely_local_host": summary["likely_local_host"],
+        "top_endpoints": summary["top_endpoints"], "top_conversations": summary["top_conversations"],
+    }
+
+
+def _tls_streams_for_context(streams: pd.DataFrame) -> list[dict]:
+    """The largest TLS (HTTPS) streams, at most MAX_TLS_STREAMS_IN_CONTEXT, with their SNI."""
+    tls = streams[streams["app_protocol"] == "TLS"] if not streams.empty else streams
+    return [
+        {"tcp_stream": int(stream["stream"]), "client": stream["client"], "server": stream["server"],
+         "sni": stream["sni"], "packets": int(stream["packets"]), "bytes": int(stream["bytes"]),
+         "first_frame": int(stream["first_frame"])}
+        for _, stream in tls.sort_values("bytes", ascending=False)
+                            .head(MAX_TLS_STREAMS_IN_CONTEXT).iterrows()
+    ]
 
 
 def build_context(analysis: CaptureAnalysis, selected_stream: int | None = None,
                   include_facts: bool = True) -> dict:
-    """Everything the model is allowed to know about the capture."""
-    s = analysis.summary
-    tx = analysis.transactions
-    streams = analysis.streams
+    """
+    Everything the model is allowed to know about the capture.
 
-    tls = streams[streams["app_protocol"] == "TLS"] if not streams.empty else streams
+    Args:
+        analysis: the analysed capture.
+        selected_stream: a TCP stream to describe in detail, or None.
+        include_facts: add the facts pre-computed by Python.
+    Returns:
+        The JSON-ready context: the capture summary, HTTP transactions (at most
+        MAX_TRANSACTIONS_IN_CONTEXT), TLS streams, and optionally
+        precomputed_facts and selected_stream.
+    """
+    transactions = analysis.transactions
     context = {
-        "capture_summary": {
-            "file": s["file"], "packet_count": s["packet_count"],
-            "start_time": s["start"], "end_time": s["end"], "duration_s": s["duration_s"],
-            "total_bytes": s["total_bytes"], "protocol_packet_counts": s["protocols"],
-            "tcp_stream_count": s["tcp_streams"], "likely_local_host": s["likely_local_host"],
-            "top_endpoints": s["top_endpoints"], "top_conversations": s["top_conversations"],
-        },
-        "http_transactions_truncated": len(tx) > MAX_TRANSACTIONS_IN_CONTEXT,
-        "http_transactions": [_transaction_for_context(r)
-                              for _, r in tx.head(MAX_TRANSACTIONS_IN_CONTEXT).iterrows()],
-        "https_tls_streams": [
-            {"tcp_stream": int(r["stream"]), "client": r["client"], "server": r["server"],
-             "sni": r["sni"], "packets": int(r["packets"]), "bytes": int(r["bytes"]),
-             "first_frame": int(r["first_frame"])}
-            for _, r in tls.sort_values("bytes", ascending=False)
-                           .head(MAX_TLS_STREAMS_IN_CONTEXT).iterrows()
-        ],
+        "capture_summary": _summary_for_context(analysis.summary),
+        "http_transactions_truncated": len(transactions) > MAX_TRANSACTIONS_IN_CONTEXT,
+        "http_transactions": [_transaction_for_context(tx) for _, tx
+                              in transactions.head(MAX_TRANSACTIONS_IN_CONTEXT).iterrows()],
+        "https_tls_streams": _tls_streams_for_context(analysis.streams),
     }
     if include_facts:
         context["precomputed_facts"] = compute_facts(analysis)
@@ -267,6 +395,7 @@ def build_context(analysis: CaptureAnalysis, selected_stream: int | None = None,
 
 @dataclass
 class AiAnswer:
+    """The model's answer, and what our code found when it checked the evidence."""
     answer: str
     evidence: list[dict] = field(default_factory=list)
     confidence: str = "low"
@@ -278,7 +407,20 @@ class AiAnswer:
 
 def ask_gemini(question: str, context: dict, api_key: str,
                model: str = DEFAULT_MODEL, mask_pii: bool = True) -> AiAnswer:
-    """Send the question + extracted context to Gemini and parse the JSON reply."""
+    """
+    Send a question and the extracted context to Gemini.
+
+    Args:
+        question: the user's question.
+        context: from build_context (the capture itself is never sent).
+        api_key: the Gemini API key.
+        model: the Gemini model name.
+        mask_pii: mask e-mails and phone numbers in the context before sending.
+    Returns:
+        The parsed answer (see parse_model_reply).
+    Raises:
+        Any error of the Gemini client (rate limit, timeout, 503, unknown model).
+    """
     from google import genai               # imported here so the dashboard works without it
     from google.genai import types
 
@@ -310,7 +452,14 @@ def ask_gemini(question: str, context: dict, api_key: str,
 
 
 def parse_model_reply(text: str) -> AiAnswer:
-    """Parse the JSON returned by the model (robust to ```json fences)."""
+    """
+    Parse the JSON returned by the model.
+
+    Args:
+        text: the model's reply (it may be wrapped in ```json fences).
+    Returns:
+        An AiAnswer; if the reply is not valid JSON, the raw text with a warning.
+    """
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.strip("`").removeprefix("json").strip()
@@ -328,38 +477,63 @@ def parse_model_reply(text: str) -> AiAnswer:
     )
 
 
+def _check_evidence(item: dict, packets: pd.DataFrame) -> tuple[int | None, dict]:
+    """
+    Check one piece of evidence the model cited.
+
+    Args:
+        item: {"frame", "timestamp_s", "description"} from the model.
+        packets: the packet table, indexed by frame number.
+    Returns:
+        (the cited frame number, or None if it is not a number;
+         a verification row: frame, status, real_time_s, real_info).
+        The status is "✅ verified", "⚠️ timestamp mismatch (...)",
+        "❌ frame does not exist" or "❌ invalid frame".
+    """
+    try:
+        frame = int(item.get("frame"))
+    except (TypeError, ValueError):
+        return None, {"frame": item.get("frame"), "status": "❌ invalid frame",
+                      "real_time_s": None, "real_info": ""}
+    if frame not in packets.index:
+        return frame, {"frame": frame, "status": "❌ frame does not exist",
+                       "real_time_s": None, "real_info": ""}
+    packet = packets.loc[frame]
+    status = "✅ verified"
+    cited_time = item.get("timestamp_s")
+    if isinstance(cited_time, (int, float)) and abs(cited_time - packet["rel_time"]) > TIMESTAMP_TOLERANCE_S:
+        status = f"⚠️ timestamp mismatch (model said {cited_time})"
+    return frame, {
+        "frame": frame, "status": status,
+        "real_time_s": round(float(packet["rel_time"]), 6),
+        "real_info": f"{packet['protocol']}  {packet['src']} → {packet['dst']}  {packet['info']}",
+    }
+
+
 def verify_evidence(result: AiAnswer, analysis: CaptureAnalysis) -> AiAnswer:
     """
-    Check every frame the model cited against the real packet table:
-    - does the frame exist?
-    - does the cited timestamp match the frame's real time?
-    Also look for frame numbers mentioned in the answer text but not in evidence.
+    Check the model's evidence against the real packet table.
+
+    Args:
+        result: the parsed answer (its verification and warnings are filled in).
+        analysis: the analysed capture.
+    Returns:
+        The same answer, with one verification row per cited frame, warnings, and
+        confidence lowered to "low" if some evidence is invalid.
+
+    Pseudocode:
+        for every cited frame: does it exist? does the cited time match its real time?
+        warn about frame numbers in the answer text that do not exist
+        warn if there is no evidence at all
+        if any evidence is invalid: warn and set confidence to "low"
     """
     packets = analysis.packets.set_index("frame")
     cited = set()
-
-    for ev in result.evidence:
-        try:
-            frame = int(ev.get("frame"))
-        except (TypeError, ValueError):
-            result.verification.append({"frame": ev.get("frame"), "status": "❌ invalid frame",
-                                        "real_time_s": None, "real_info": ""})
-            continue
-        cited.add(frame)
-        if frame not in packets.index:
-            result.verification.append({"frame": frame, "status": "❌ frame does not exist",
-                                        "real_time_s": None, "real_info": ""})
-            continue
-        pkt = packets.loc[frame]
-        status = "✅ verified"
-        ts = ev.get("timestamp_s")
-        if isinstance(ts, (int, float)) and abs(ts - pkt["rel_time"]) > TIMESTAMP_TOLERANCE_S:
-            status = f"⚠️ timestamp mismatch (model said {ts})"
-        result.verification.append({
-            "frame": frame, "status": status,
-            "real_time_s": round(float(pkt["rel_time"]), 6),
-            "real_info": f"{pkt['protocol']}  {pkt['src']} → {pkt['dst']}  {pkt['info']}",
-        })
+    for item in result.evidence:
+        frame, verification = _check_evidence(item, packets)
+        if frame is not None:
+            cited.add(frame)
+        result.verification.append(verification)
 
     mentioned = {int(n) for n in re.findall(r"(?i)frames?\s*#?\s*(\d+)", result.answer)}
     unknown = sorted(n for n in mentioned - cited if n not in packets.index)

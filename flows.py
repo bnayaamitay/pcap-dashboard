@@ -44,100 +44,193 @@ FLOW_COLUMNS = ["flow", "transport", "tcp_stream", "client_ip", "client_port", "
                 "start", "end", "start_rel", "end_rel", "duration", "packets", "bytes",
                 "client_rule", "app_protocol"]
 
+# An (IP address, port) pair.
+Endpoint = tuple[str, int]
 
-def _transport(row) -> str | None:
-    """TCP / UDP for packets that have ports, None for everything else."""
-    if pd.notna(row.tcp_stream):
+
+def _transport(packet) -> str | None:
+    """
+    The transport protocol of a packet, if it has ports.
+
+    Args:
+        packet: a row of the packet table (with tcp_stream, sport and dport).
+    Returns:
+        "TCP", "UDP", or None for packets without ports (ARP, ICMP, ...).
+    """
+    if pd.notna(packet.tcp_stream):
         return "TCP"
-    if pd.notna(row.sport) and pd.notna(row.dport):
+    if pd.notna(packet.sport) and pd.notna(packet.dport):
         return "UDP"
     return None
 
 
 def _format_time(epoch: float) -> str:
+    """Seconds since 1970 -> local "YYYY-MM-DD HH:MM:SS.mmm"."""
     return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-def _pick_client(first: pd.Series, packets: pd.DataFrame) -> tuple[tuple, tuple, str]:
-    """Return (client endpoint, server endpoint, rule used) for the packets of one flow."""
-    a = (first.src, int(first.sport))
-    b = (first.dst, int(first.dport))
+def _pick_client(first: pd.Series, packets: pd.DataFrame) -> tuple[Endpoint, Endpoint, str]:
+    """
+    Decide which side of a flow is the client.
 
-    syn = packets[packets["tcp_flags"].str.contains("SYN") &
-                  ~packets["tcp_flags"].str.contains("ACK")]
-    if not syn.empty:
-        s = syn.iloc[0]
-        client = (s.src, int(s.sport))
-        return client, (b if client == a else a), "SYN"
+    Args:
+        first: the first packet of the flow.
+        packets: all the packets of the flow.
+    Returns:
+        (client endpoint, server endpoint, the rule that decided: "SYN",
+        "well-known" or "first").
 
-    a_known, b_known = a[1] < WELL_KNOWN_PORT_LIMIT, b[1] < WELL_KNOWN_PORT_LIMIT
-    if a_known != b_known:
-        return (b, a, "well-known") if a_known else (a, b, "well-known")
+    Pseudocode:
+        if some packet has SYN without ACK: its sender is the client
+        else if exactly one side uses a port below 1024: that side is the server
+        else: the sender of the first packet is the client
+    """
+    first_sender = (first.src, int(first.sport))
+    first_receiver = (first.dst, int(first.dport))
 
-    return a, b, "first"
+    syn_packets = packets[packets["tcp_flags"].str.contains("SYN") &
+                          ~packets["tcp_flags"].str.contains("ACK")]
+    if not syn_packets.empty:
+        syn = syn_packets.iloc[0]
+        client = (syn.src, int(syn.sport))
+        return client, (first_receiver if client == first_sender else first_sender), "SYN"
+
+    sender_well_known = first_sender[1] < WELL_KNOWN_PORT_LIMIT
+    receiver_well_known = first_receiver[1] < WELL_KNOWN_PORT_LIMIT
+    if sender_well_known != receiver_well_known:
+        if sender_well_known:
+            return first_receiver, first_sender, "well-known"
+        return first_sender, first_receiver, "well-known"
+
+    return first_sender, first_receiver, "first"
+
+
+def _packets_with_ports(packets: pd.DataFrame) -> pd.DataFrame:
+    """
+    The TCP and UDP packets of the capture.
+
+    Args:
+        packets: the packet table of the capture.
+    Returns:
+        A copy of the TCP / UDP rows, with a new "transport" column.
+    """
+    with_transport = packets.copy()
+    with_transport["transport"] = [_transport(packet) for packet in
+                                   with_transport[["tcp_stream", "sport", "dport"]].itertuples()]
+    return with_transport[with_transport["transport"].notna()].copy()
+
+
+def _number_flows(packets: pd.DataFrame) -> pd.Series:
+    """
+    Give every packet the number of its flow.
+
+    Both directions get the same key (transport + the two endpoints, sorted), so
+    A->B and B->A are one flow. Flows are numbered 0, 1, ... in the order of
+    their first packet.
+
+    Args:
+        packets: TCP / UDP packets with a "transport" column.
+    Returns:
+        The flow number of every packet (same index as packets).
+    """
+    keys = [(transport, *sorted([(src, int(sport)), (dst, int(dport))]))
+            for transport, src, sport, dst, dport
+            in packets[["transport", "src", "sport", "dst", "dport"]].itertuples(index=False)]
+    return pd.Series(pd.factorize(pd.Series(keys, index=packets.index))[0], index=packets.index)
+
+
+def _describe_flow(flow_id: int, packets: pd.DataFrame) -> tuple[dict, list[int]]:
+    """
+    One row of the flows table, and the direction of each of its packets.
+
+    Args:
+        flow_id: the flow number.
+        packets: the packets of this flow, in capture order.
+    Returns:
+        (row, directions): the row has the columns of FLOW_COLUMNS; directions
+        has +1 / -1 for every packet.
+    """
+    first = packets.iloc[0]
+    client, server, rule = _pick_client(first, packets)
+    directions = [CLIENT_TO_SERVER if (src, int(sport)) == client else SERVER_TO_CLIENT
+                  for src, sport in zip(packets["src"], packets["sport"])]
+    # the most common application label (e.g. TLS, DNS); else the transport
+    labels = packets["protocol"][packets["protocol"] != packets["transport"]]
+    row = {
+        "flow": int(flow_id), "transport": first.transport,
+        # V1's stream number (same 4-tuple), used to get the reassembled payload
+        "tcp_stream": int(first.tcp_stream) if pd.notna(first.tcp_stream) else None,
+        "client_ip": client[0], "client_port": client[1],
+        "server_ip": server[0], "server_port": server[1],
+        "start": _format_time(packets["time"].iloc[0]),
+        "end": _format_time(packets["time"].iloc[-1]),
+        "start_rel": float(packets["rel_time"].iloc[0]),
+        "end_rel": float(packets["rel_time"].iloc[-1]),
+        "duration": float(packets["time"].iloc[-1] - packets["time"].iloc[0]),
+        "packets": len(packets), "bytes": int(packets["length"].sum()),
+        "client_rule": rule,
+        "app_protocol": labels.mode().iloc[0] if not labels.empty else first.transport,
+    }
+    return row, directions
 
 
 def find_flows(analysis: CaptureAnalysis) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Split the capture into flows.
 
-    Returns (flows, flow_packets):
-      flows        - one row per flow (FLOW_COLUMNS), numbered 0.. in order of first packet;
-      flow_packets - the packets that belong to a flow, with the columns of
-                     analysis.packets plus "flow" and "direction" (+1 / -1).
+    Args:
+        analysis: the analysed capture.
+    Returns:
+        (flows, flow_packets):
+          flows        - one row per flow (FLOW_COLUMNS), numbered 0.. in order of first packet;
+          flow_packets - the packets that belong to a flow, with the columns of
+                         analysis.packets plus "transport", "flow" and "direction" (+1 / -1).
+
+    Pseudocode:
+        keep only TCP / UDP packets
+        give each packet the number of its flow (same number for both directions)
+        for each flow: decide client and server, the direction of every packet,
+                       and the flow's start, end, duration, packet and byte counts
     """
-    pk = analysis.packets.copy()
-    pk["transport"] = [_transport(r) for r in pk[["tcp_stream", "sport", "dport"]].itertuples()]
-    pk = pk[pk["transport"].notna()].copy()
-    if pk.empty:
-        return pd.DataFrame(columns=FLOW_COLUMNS), pk.assign(flow=[], direction=[])
+    packets = _packets_with_ports(analysis.packets)
+    if packets.empty:
+        return pd.DataFrame(columns=FLOW_COLUMNS), packets.assign(flow=[], direction=[])
 
-    # the same key for both directions: sorted endpoints + transport
-    pk["key"] = [(t, *sorted([(s, int(sp)), (d, int(dp))]))
-                 for t, s, sp, d, dp in pk[["transport", "src", "sport", "dst", "dport"]]
-                 .itertuples(index=False)]
-    pk["flow"] = pd.factorize(pk["key"])[0]          # numbered by first appearance
+    packets["flow"] = _number_flows(packets)
+    rows, directions = [], pd.Series(0, index=packets.index)
+    for flow_id, flow_packets in packets.groupby("flow", sort=True):
+        row, flow_directions = _describe_flow(flow_id, flow_packets)
+        rows.append(row)
+        directions[flow_packets.index] = flow_directions
 
-    flows, directions = [], pd.Series(0, index=pk.index)
-    for flow_id, group in pk.groupby("flow", sort=True):
-        first = group.iloc[0]
-        client, server, rule = _pick_client(first, group)
-        from_client = [(s, int(p)) == client for s, p in zip(group["src"], group["sport"])]
-        directions[group.index] = [CLIENT_TO_SERVER if c else SERVER_TO_CLIENT
-                                   for c in from_client]
-        labels = group["protocol"][group["protocol"] != group["transport"]]
-        flows.append({
-            "flow": int(flow_id), "transport": first.transport,
-            # V1's stream number (same 4-tuple), used to get the reassembled payload
-            "tcp_stream": int(first.tcp_stream) if pd.notna(first.tcp_stream) else None,
-            "client_ip": client[0], "client_port": client[1],
-            "server_ip": server[0], "server_port": server[1],
-            "start": _format_time(group["time"].iloc[0]),
-            "end": _format_time(group["time"].iloc[-1]),
-            "start_rel": float(group["rel_time"].iloc[0]),
-            "end_rel": float(group["rel_time"].iloc[-1]),
-            "duration": float(group["time"].iloc[-1] - group["time"].iloc[0]),
-            "packets": len(group), "bytes": int(group["length"].sum()),
-            "client_rule": rule,
-            # the most common application label (e.g. TLS, DNS); else the transport
-            "app_protocol": labels.mode().iloc[0] if not labels.empty else first.transport,
-        })
-
-    pk["direction"] = directions.astype(int)
-    return (pd.DataFrame(flows, columns=FLOW_COLUMNS),
-            pk.drop(columns=["key"]).reset_index(drop=True))
+    packets["direction"] = directions.astype(int)
+    return pd.DataFrame(rows, columns=FLOW_COLUMNS), packets.reset_index(drop=True)
 
 
 def packets_of_flow(flow_packets: pd.DataFrame, flow_id: int) -> pd.DataFrame:
-    """The packets of one flow, in capture order."""
+    """
+    The packets of one flow.
+
+    Args:
+        flow_packets: the second table returned by find_flows.
+        flow_id: the flow number.
+    Returns:
+        Its packets in capture order, numbered from 0.
+    """
     return flow_packets[flow_packets["flow"] == flow_id].reset_index(drop=True)
 
 
 def flow_payload(analysis: CaptureAnalysis, flow: pd.Series) -> dict[str, tuple[bytes, list]]:
     """
-    The reassembled application bytes of a TCP flow, per direction:
-    {"c2s": (data, chunks), "s2c": (data, chunks)}; chunks = (start, end, frame, time).
-    Empty for UDP flows.
+    The reassembled application bytes of a TCP flow, per direction.
+
+    Args:
+        analysis: the analysed capture (its tcp_data).
+        flow: one row of the flows table.
+    Returns:
+        {"c2s": (data, chunks), "s2c": (data, chunks)}, where chunks are
+        (start, end, frame, time) as returned by pcap_analyzer.reassemble().
+        Both are empty for UDP flows.
     """
     empty = (b"", [])
     if flow.transport != "TCP" or flow.tcp_stream is None or pd.isna(flow.tcp_stream):

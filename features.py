@@ -36,20 +36,37 @@ WINDOW = 30
 PAD_DIRECTION = 0
 
 
+def _gaps(times) -> list[float]:
+    """
+    The inter-arrival times (IAT) of a list of packet times.
+
+    Args:
+        times: the times of the packets, in order.
+    Returns:
+        The time since the previous packet, for every packet (0 for the first one).
+    """
+    return [0.0] + [float(later - earlier) for earlier, later in zip(times[:-1], times[1:])]
+
+
 def first_packets(flow_packets: pd.DataFrame, n: int = WINDOW) -> pd.DataFrame:
     """
-    The per-packet basic features as a table of exactly n rows (position 1..n):
-    frame, size, direction, iat, padded. Padded rows have frame = None.
+    The per-packet basic features of a flow's first n packets.
+
+    Args:
+        flow_packets: the packets of one flow (from flows.packets_of_flow).
+        n: the window size.
+    Returns:
+        A table of exactly n rows (position 1..n) with frame, size, direction,
+        iat and padded. When the flow is shorter than n, the missing rows are
+        padding: frame None, size 0, direction 0, iat 0 and padded True.
     """
     window = flow_packets.head(n)
-    times = window["time"].to_numpy(dtype=float)
-    iat = [0.0] + [float(b - a) for a, b in zip(times[:-1], times[1:])]
     table = pd.DataFrame({
         "position": range(1, len(window) + 1),
         "frame": window["frame"].astype("Int64").tolist(),
         "size": window["length"].astype(int).tolist(),
         "direction": window["direction"].astype(int).tolist(),
-        "iat": iat,
+        "iat": _gaps(window["time"].to_numpy(dtype=float)),
         "padded": False,
     })
     missing = n - len(window)
@@ -64,7 +81,17 @@ def first_packets(flow_packets: pd.DataFrame, n: int = WINDOW) -> pd.DataFrame:
 
 
 def basic_features(flow_packets: pd.DataFrame, n: int = WINDOW) -> dict:
-    """The section 12 feature vector of one flow, as a flat dict (same keys for every flow)."""
+    """
+    The section 12 feature vector of one flow.
+
+    Args:
+        flow_packets: the packets of one flow (from flows.packets_of_flow).
+        n: the window size.
+    Returns:
+        A flat dict with the same keys for every flow: real_packets, pkts_c2s,
+        pkts_s2c, bytes_c2s, bytes_s2c, duration, then size_1..size_n,
+        dir_1..dir_n and iat_1..iat_n.
+    """
     table = first_packets(flow_packets, n)
     real = table[~table["padded"]]
     c2s = real[real["direction"] == CLIENT_TO_SERVER]
@@ -166,121 +193,240 @@ NOT_AVAILABLE = None    # value of application features for flows that are not o
 
 
 def _data_packets(window: pd.DataFrame) -> pd.DataFrame:
+    """The packets that carry payload (pure ACKs and other empty packets are left out)."""
     return window[window["payload_len"] > 0]
 
 
 def _direction_changes(window: pd.DataFrame) -> int:
-    dirs = _data_packets(window)["direction"].tolist()
-    return sum(1 for a, b in zip(dirs, dirs[1:]) if a != b)
+    """
+    How many times the direction changes between consecutive data packets.
+
+    Args:
+        window: the packets of the window.
+    Returns:
+        The number of changes, e.g. 5 for request, response, request, response,
+        request, response.
+    """
+    directions = _data_packets(window)["direction"].tolist()
+    return sum(1 for current, following in zip(directions, directions[1:]) if current != following)
 
 
 def _max_burst(window: pd.DataFrame) -> int:
-    longest = current = 0
-    previous = None
-    for d in _data_packets(window)["direction"]:
-        current = current + 1 if d == previous else 1
-        longest, previous = max(longest, current), d
+    """
+    The longest run of consecutive data packets in the same direction.
+
+    Args:
+        window: the packets of the window.
+    Returns:
+        The length of the longest run (0 when no packet carries payload).
+    """
+    longest = current_run = 0
+    previous_direction = None
+    for direction in _data_packets(window)["direction"]:
+        current_run = current_run + 1 if direction == previous_direction else 1
+        longest, previous_direction = max(longest, current_run), direction
     return longest
 
 
 def _outcome(flow_packets: pd.DataFrame) -> str:
+    """
+    How a TCP connection ended.
+
+    Args:
+        flow_packets: all the packets of the flow.
+    Returns:
+        "refused", "reset", "closed" or "open" (or "n/a (UDP)" for a UDP flow).
+
+    Pseudocode:
+        if there is an RST:
+            no payload at all and the server never sent SYN-ACK -> "refused"
+            (the service is not available), otherwise -> "reset"
+        else if there is a FIN -> "closed"
+        else -> "open" (the connection did not end inside the capture)
+    """
     flags = flow_packets["tcp_flags"].fillna("")
     if flow_packets["transport"].iloc[0] != "TCP":
         return "n/a (UDP)"
     if flags.str.contains("RST").any():
-        refused = flow_packets["payload_len"].sum() == 0 and not (
-            flags.str.contains("SYN") & flags.str.contains("ACK")
-            & (flow_packets["direction"] == SERVER_TO_CLIENT)
-            & ~flags.str.contains("RST")).any()
+        server_accepted = (flags.str.contains("SYN") & flags.str.contains("ACK")
+                           & (flow_packets["direction"] == SERVER_TO_CLIENT)
+                           & ~flags.str.contains("RST")).any()
+        refused = flow_packets["payload_len"].sum() == 0 and not server_accepted
         return "refused" if refused else "reset"
     if flags.str.contains("FIN").any():
         return "closed"
     return "open"
 
 
+def _chunk_containing(chunks: list, offset: int):
+    """The chunk (start, end, frame, time) that carried the byte at offset, or None."""
+    return next((chunk for chunk in chunks if chunk[0] <= offset < chunk[1]), None)
+
+
+def _parse_json_object(line: bytes) -> dict | None:
+    """The JSON object in a line, or None if the line is not a JSON object."""
+    try:
+        parsed = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def json_messages(data: bytes, chunks: list) -> list[dict]:
     """
-    Split one direction of the stream into messages (one JSON object per line).
-    Returns [{"json": parsed object or None, "frame", "time"}]; frame/time are of the
-    frame that carried the last byte of the message (where Wireshark would show it).
-    An incomplete last line (no "\\n") is not a message.
+    Split one direction of a stream into messages of our protocol (one JSON object per line).
+
+    Args:
+        data, chunks: one reassembled direction, as returned by pcap_analyzer.reassemble().
+    Returns:
+        [{"json": the parsed object or None, "frame", "time"}], one per line. frame
+        and time are of the frame that carried the last byte of the message (its
+        "\\n"), where Wireshark would show it. An incomplete last line (no "\\n")
+        is not a message.
+
+    Pseudocode:
+        start = 0
+        while there is a "\\n" after start:
+            the line is data[start : that "\\n"]; skip it if it is empty
+            parse it as JSON, and find the frame that carried the "\\n"
+            start = right after the "\\n"
     """
     messages, start = [], 0
     while (end := data.find(b"\n", start)) != -1:
         line = data[start:end].strip()
         if line:
-            # the "\n" is the last byte of the message
-            chunk = next((c for c in chunks if c[0] <= end < c[1]), None)
-            try:
-                parsed = json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                parsed = None
-            messages.append({"json": parsed if isinstance(parsed, dict) else None,
+            chunk = _chunk_containing(chunks, end)
+            messages.append({"json": _parse_json_object(line),
                              "frame": chunk[2] if chunk else None,
                              "time": chunk[3] if chunk else None})
         start = end + 1
     return messages
 
 
-def _application_features(payload: dict[str, tuple[bytes, list]]) -> tuple[dict, str | None]:
-    """Features of our JSON-lines protocol; (features, reason they are not available)."""
-    requests = json_messages(*payload["c2s"])
-    responses = json_messages(*payload["s2c"])
-    keys = ("messages_c2s", "messages_s2c", "repeated_requests", "cache_hits",
-            "error_responses", "mean_response_ms", "modes")
-    if not requests and not responses:
-        return dict.fromkeys(keys, NOT_AVAILABLE), "no application data in this flow"
-    if any(m["json"] is None for m in requests + responses):
-        return (dict.fromkeys(keys, NOT_AVAILABLE),
-                "the payload is not our JSON-lines protocol (for example encrypted TLS)")
+APPLICATION_KEYS = ("messages_c2s", "messages_s2c", "repeated_requests", "cache_hits",
+                    "error_responses", "mean_response_ms", "modes")
 
+
+def _repeats_and_modes(requests: list[dict]) -> tuple[int, Counter]:
+    """
+    Count repeated requests and the requests of each mode.
+
+    A request repeats an earlier one when it has the same mode and data; options
+    are ignored, like in the proxy's cache key.
+
+    Args:
+        requests: the client's messages (from json_messages).
+    Returns:
+        (number of repeated requests, mode -> number of requests).
+    """
     seen, repeated, modes = set(), 0, Counter()
-    for m in requests:
-        body = m["json"]
+    for request in requests:
+        body = request["json"]
         modes[str(body.get("mode"))] += 1
         key = json.dumps([body.get("mode"), body.get("data")], sort_keys=True)
         repeated += key in seen
         seen.add(key)
+    return repeated, modes
 
-    delays = [(resp["time"] - req["time"]) * 1000
-              for req, resp in zip(requests, responses)
-              if req["time"] is not None and resp["time"] is not None]
-    meta = [r["json"].get("meta") or {} for r in responses]
+
+def _mean_response_ms(requests: list[dict], responses: list[dict]) -> float | None:
+    """
+    The mean time from a request to its response, in milliseconds.
+
+    Requests and responses are matched in order (the i-th response answers the
+    i-th request), as in our protocol.
+
+    Args:
+        requests, responses: the messages of the two directions (from json_messages).
+    Returns:
+        The mean in ms (3 decimals), or NOT_AVAILABLE when nothing can be matched.
+    """
+    delays = [(response["time"] - request["time"]) * 1000
+              for request, response in zip(requests, responses)
+              if request["time"] is not None and response["time"] is not None]
+    return round(sum(delays) / len(delays), 3) if delays else NOT_AVAILABLE
+
+
+def _application_features(payload: dict[str, tuple[bytes, list]]) -> tuple[dict, str | None]:
+    """
+    The features of our JSON-lines protocol.
+
+    Args:
+        payload: the flow's reassembled bytes, from flows.flow_payload().
+    Returns:
+        (features, note): the values of APPLICATION_KEYS, and None, or all values
+        NOT_AVAILABLE and a note that explains why (no data, or not our protocol).
+    """
+    requests = json_messages(*payload["c2s"])
+    responses = json_messages(*payload["s2c"])
+    if not requests and not responses:
+        return dict.fromkeys(APPLICATION_KEYS, NOT_AVAILABLE), "no application data in this flow"
+    if any(message["json"] is None for message in requests + responses):
+        return (dict.fromkeys(APPLICATION_KEYS, NOT_AVAILABLE),
+                "the payload is not our JSON-lines protocol (for example encrypted TLS)")
+
+    repeated, modes = _repeats_and_modes(requests)
+    meta = [response["json"].get("meta") or {} for response in responses]
     return {
         "messages_c2s": len(requests),
         "messages_s2c": len(responses),
         "repeated_requests": repeated,
         "cache_hits": sum(1 for m in meta if m.get("from_cache") is True),
-        "error_responses": sum(1 for r in responses if r["json"].get("ok") is False),
-        "mean_response_ms": round(sum(delays) / len(delays), 3) if delays else NOT_AVAILABLE,
-        "modes": ", ".join(f"{k}: {v}" for k, v in sorted(modes.items())) or "-",
+        "error_responses": sum(1 for response in responses if response["json"].get("ok") is False),
+        "mean_response_ms": _mean_response_ms(requests, responses),
+        "modes": ", ".join(f"{mode}: {count}" for mode, count in sorted(modes.items())) or "-",
     }, None
+
+
+def _syn_attempts(flow_packets: pd.DataFrame) -> int:
+    """How many SYN packets without ACK the client sent (more than 1 = the OS retried)."""
+    flags = flow_packets["tcp_flags"].fillna("")
+    return int((flags.str.contains("SYN") & ~flags.str.contains("ACK")
+                & (flow_packets["direction"] == CLIENT_TO_SERVER)).sum())
+
+
+def _metadata_features(flow_packets: pd.DataFrame, n: int) -> dict:
+    """
+    Our features that use only packet headers and timing (they work on encrypted traffic too).
+
+    Args:
+        flow_packets: all the packets of the flow.
+        n: the window size (the first five features use the first n packets).
+    Returns:
+        direction_changes, max_burst, payload_ratio_s2c_c2s, iat_mean, iat_std,
+        syn_attempts and outcome.
+    """
+    window = flow_packets.head(n)
+    payload_c2s = int(window.loc[window["direction"] == CLIENT_TO_SERVER, "payload_len"].sum())
+    payload_s2c = int(window.loc[window["direction"] == SERVER_TO_CLIENT, "payload_len"].sum())
+    gaps = window["time"].diff().dropna()
+    return {
+        "direction_changes": _direction_changes(window),
+        "max_burst": _max_burst(window),
+        # no payload from the client: the ratio is not defined
+        "payload_ratio_s2c_c2s": round(payload_s2c / payload_c2s, 3) if payload_c2s else NOT_AVAILABLE,
+        "iat_mean": float(gaps.mean()) if len(gaps) else 0.0,
+        "iat_std": float(gaps.std(ddof=0)) if len(gaps) else 0.0,
+        "syn_attempts": _syn_attempts(flow_packets),
+        "outcome": _outcome(flow_packets),
+    }
 
 
 def extra_features(flow_packets: pd.DataFrame, payload: dict[str, tuple[bytes, list]],
                    n: int = WINDOW) -> tuple[dict, str | None]:
     """
-    Our own features of one flow (keys as in EXTRA_FEATURES).
-    payload comes from flows.flow_payload(). Returns (features, note), where note
-    explains why the application features are not available (None if they are).
-    """
-    window = flow_packets.head(n)
-    c2s = int(window.loc[window["direction"] == CLIENT_TO_SERVER, "payload_len"].sum())
-    s2c = int(window.loc[window["direction"] == SERVER_TO_CLIENT, "payload_len"].sum())
-    iats = window["time"].diff().dropna()
-    flags = flow_packets["tcp_flags"].fillna("")
+    Our own features of one flow (section 13).
 
-    features = {
-        "direction_changes": _direction_changes(window),
-        "max_burst": _max_burst(window),
-        # no payload from the client: the ratio is not defined
-        "payload_ratio_s2c_c2s": round(s2c / c2s, 3) if c2s else NOT_AVAILABLE,
-        "iat_mean": float(iats.mean()) if len(iats) else 0.0,
-        "iat_std": float(iats.std(ddof=0)) if len(iats) else 0.0,
-        "syn_attempts": int((flags.str.contains("SYN") & ~flags.str.contains("ACK")
-                             & (flow_packets["direction"] == CLIENT_TO_SERVER)).sum()),
-        "outcome": _outcome(flow_packets),
-    }
-    app, note = _application_features(payload)
-    features.update(app)
+    Args:
+        flow_packets: the packets of the flow (from flows.packets_of_flow).
+        payload: its reassembled bytes (from flows.flow_payload).
+        n: the window size.
+    Returns:
+        (features, note): the values of all the features in EXTRA_FEATURES, and a
+        note that explains why the application features are not available (None
+        if they are).
+    """
+    features = _metadata_features(flow_packets, n)
+    application, note = _application_features(payload)
+    features.update(application)
     return features, note
