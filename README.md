@@ -112,6 +112,30 @@ All of them use the same window: the first 30 packets. **Fewer than 30 packets:*
 are padded with size `0`, direction `0` and IAT `0`. Direction `0` means "no packet", so padding is never
 mistaken for a real packet, and every flow gives a vector of the same length (96 values).
 
+### Our own features
+
+The first seven are metadata features and work on encrypted traffic too: the first five use the
+same 30-packet window as the basic set, `syn_attempts` and `outcome` look at the whole flow. Application features read our client/proxy/server protocol (one JSON object per
+line), which is not encrypted, over the whole reassembled flow. For flows that do not carry this
+protocol (e.g. TLS) they are shown as not available, with the reason.
+
+| Feature | What it describes | Why it can help to classify traffic |
+|---|---|---|
+| `direction_changes` | How many times the direction changes between consecutive data packets (packets with payload; pure ACKs are skipped). | Counts the turns of the conversation. Request/response protocols (our calc/GPT messages, HTTP/1.1) change direction about twice per request, while a download or a video stream changes direction rarely. |
+| `max_burst` | The longest run of consecutive data packets in the same direction. | Short bursts (1-2) mean small interactive messages; long bursts mean bulk transfer (file download, streaming). It separates chatty from bulk traffic even when the content is encrypted. |
+| `payload_ratio_s2c_c2s` | Payload bytes server->client divided by payload bytes client->server (TCP payload only, so header sizes do not hide the real balance). | Downloads and web pages are far above 1, uploads below 1, a symmetric protocol near 1. In our system a GPT answer makes the ratio much larger than a calc answer. |
+| `iat_mean` | Mean time between packets of the window (seconds). | Machine-to-machine traffic on one host has tiny gaps, traffic paced by a person or by retries has large ones. |
+| `iat_std` | Standard deviation of the time between packets of the window (seconds). | Regular timing (low value) fits automatic or periodic traffic, such as the SYN retries of scenario 3; irregular timing fits a person typing requests. |
+| `syn_attempts` | How many SYN packets (without ACK) the client sent. | More than one SYN on the same 5-tuple means the operating system retried a connection that was not answered or was refused. |
+| `outcome` | How the TCP connection ended: refused (only SYN and RST, no payload), reset (RST after a connection), closed (FIN), or open (no end in the capture). | A refused flow is a service that is not available (scenario 3: the server was shut down). Many refused flows to many ports would look like a port scan. |
+| `messages_c2s` | Number of complete JSON messages (lines ending with \n) client->server. | The number of requests. Counted on the reassembled TCP stream, so a message split over several segments still counts once. |
+| `messages_s2c` | Number of complete JSON messages server->client. | The number of responses. Fewer responses than requests means requests that were not answered. |
+| `repeated_requests` | Requests with the same mode and data as an earlier request in the flow (options are ignored, like the proxy's cache key). | Repeats are what a cache can answer. On the client->proxy flow of scenario 2 there is a repeat, while on the proxy->server flow there is none, because the proxy answered it from its cache. |
+| `cache_hits` | Responses with meta.from_cache = true. | Shows where answers come from; together with repeated_requests it shows whether a cache is in the path. |
+| `error_responses` | Responses with ok = false. | Errors such as 'Server unavailable' mark a failing service behind the proxy. |
+| `mean_response_ms` | Mean time from a request to its response (the frames that carried their last byte; requests and responses are matched in order). | Cache hits and calc requests are answered in about a millisecond, GPT requests and failing upstream servers take much longer. |
+| `modes` | How many requests of each mode (calc / gpt). | The kind of work requested; GPT requests have bigger and slower answers. |
+
 ## How the AI part works
 
 1. **The AI does not receive the PCAP file.** Our code extracts the data and sends only structured JSON: a capture summary, the transactions table, TLS connections, and the selected stream. The stream attached to a question is determined by a number written in the question ("stream 23") or by the last row selected in the TCP Streams tab (the Ask AI tab shows which stream will be included, with a button to leave it out).

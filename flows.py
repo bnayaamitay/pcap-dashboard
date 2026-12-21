@@ -40,7 +40,7 @@ CLIENT_TO_SERVER = 1
 SERVER_TO_CLIENT = -1
 WELL_KNOWN_PORT_LIMIT = 1024
 
-FLOW_COLUMNS = ["flow", "transport", "client_ip", "client_port", "server_ip", "server_port",
+FLOW_COLUMNS = ["flow", "transport", "tcp_stream", "client_ip", "client_port", "server_ip", "server_port",
                 "start", "end", "start_rel", "end_rel", "duration", "packets", "bytes",
                 "client_rule", "app_protocol"]
 
@@ -108,6 +108,8 @@ def find_flows(analysis: CaptureAnalysis) -> tuple[pd.DataFrame, pd.DataFrame]:
         labels = group["protocol"][group["protocol"] != group["transport"]]
         flows.append({
             "flow": int(flow_id), "transport": first.transport,
+            # V1's stream number (same 4-tuple), used to get the reassembled payload
+            "tcp_stream": int(first.tcp_stream) if pd.notna(first.tcp_stream) else None,
             "client_ip": client[0], "client_port": client[1],
             "server_ip": server[0], "server_port": server[1],
             "start": _format_time(group["time"].iloc[0]),
@@ -129,3 +131,18 @@ def find_flows(analysis: CaptureAnalysis) -> tuple[pd.DataFrame, pd.DataFrame]:
 def packets_of_flow(flow_packets: pd.DataFrame, flow_id: int) -> pd.DataFrame:
     """The packets of one flow, in capture order."""
     return flow_packets[flow_packets["flow"] == flow_id].reset_index(drop=True)
+
+
+def flow_payload(analysis: CaptureAnalysis, flow: pd.Series) -> dict[str, tuple[bytes, list]]:
+    """
+    The reassembled application bytes of a TCP flow, per direction:
+    {"c2s": (data, chunks), "s2c": (data, chunks)}; chunks = (start, end, frame, time).
+    Empty for UDP flows.
+    """
+    empty = (b"", [])
+    if flow.transport != "TCP" or flow.tcp_stream is None or pd.isna(flow.tcp_stream):
+        return {"c2s": empty, "s2c": empty}
+    by_sender = analysis.tcp_data.get(int(flow.tcp_stream), {})
+    client = (flow.client_ip, int(flow.client_port))
+    server = (flow.server_ip, int(flow.server_port))
+    return {"c2s": by_sender.get(client, empty), "s2c": by_sender.get(server, empty)}

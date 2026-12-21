@@ -110,6 +110,9 @@ class CaptureAnalysis:
     streams: pd.DataFrame            # one row per TCP stream
     transactions: pd.DataFrame       # one row per HTTP request/response pair
     hostnames: dict[str, list[str]]  # IP -> names learned from DNS / SNI / Host
+    # V2: the reassembled bytes of every TCP direction, for application-layer flow features.
+    # tcp_data[stream][(ip, port) of the sender] = (data, chunks), as returned by reassemble().
+    tcp_data: dict[int, dict[tuple[str, int], tuple[bytes, list]]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +501,7 @@ def analyze_pcap(path: str | Path) -> CaptureAnalysis:
     # ---- pass 2: per-stream reassembly, HTTP and TLS ------------------------
     transactions: list[dict] = []
     stream_rows: list[dict] = []
+    tcp_data: dict[int, dict[tuple[str, int], tuple[bytes, list]]] = {}
     sni_names: dict[str, set[str]] = defaultdict(set)
     http_hosts: dict[str, set[str]] = defaultdict(set)
     frame_updates: dict[int, tuple[str, str]] = {}   # frame -> (protocol, info)
@@ -506,6 +510,8 @@ def analyze_pcap(path: str | Path) -> CaptureAnalysis:
         client, server = _client_server(stream)
         client_data, client_chunks = reassemble(stream.segments.get(client, []))
         server_data, server_chunks = reassemble(stream.segments.get(server, []))
+        tcp_data[stream.index] = {client: (client_data, client_chunks),
+                                  server: (server_data, server_chunks)}
 
         app_protocol = "TCP"
         sni = None
@@ -581,7 +587,7 @@ def analyze_pcap(path: str | Path) -> CaptureAnalysis:
 
     return CaptureAnalysis(file_name=path.name, summary=summary, packets=packets,
                            streams=streams_df, transactions=transactions_df,
-                           hostnames=hostnames)
+                           hostnames=hostnames, tcp_data=tcp_data)
 
 
 def _dns_info(dns, names: dict[str, set[str]]) -> str:
