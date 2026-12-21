@@ -109,7 +109,7 @@ EXTRA_FEATURES: dict[str, tuple[str, str]] = {
         "transfer (file download, streaming). It separates chatty from bulk traffic "
         "even when the content is encrypted."),
     "payload_ratio_s2c_c2s": (
-        "Payload bytes server->client divided by payload bytes client->server "
+        "Payload bytes server→client divided by payload bytes client→server "
         "(TCP payload only, so header sizes do not hide the real balance).",
         "Downloads and web pages are far above 1, uploads below 1, a symmetric "
         "protocol near 1. In our system a GPT answer makes the ratio much larger "
@@ -132,18 +132,18 @@ EXTRA_FEATURES: dict[str, tuple[str, str]] = {
         "A refused flow is a service that is not available (scenario 3: the server "
         "was shut down). Many refused flows to many ports would look like a port scan."),
     "messages_c2s": (
-        "Number of complete JSON messages (lines ending with \\n) client->server.",
+        "Number of complete JSON messages (lines ending with \\n) client→server.",
         "The number of requests. Counted on the reassembled TCP stream, so a message "
         "split over several segments still counts once."),
     "messages_s2c": (
-        "Number of complete JSON messages server->client.",
+        "Number of complete JSON messages server→client.",
         "The number of responses. Fewer responses than requests means requests that "
         "were not answered."),
     "repeated_requests": (
         "Requests with the same mode and data as an earlier request in the flow "
         "(options are ignored, like the proxy's cache key).",
-        "Repeats are what a cache can answer. On the client->proxy flow of scenario 2 "
-        "there is a repeat, while on the proxy->server flow there is none, because the "
+        "Repeats are what a cache can answer. On the client→proxy flow of scenario 2 "
+        "there is a repeat, while on the proxy→server flow there is none, because the "
         "proxy answered it from its cache."),
     "cache_hits": (
         "Responses with meta.from_cache = true.",

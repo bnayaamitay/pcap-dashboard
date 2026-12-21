@@ -1,4 +1,4 @@
-# PCAP Dashboard V1
+# PCAP Dashboard V2
 
 A Python tool that takes a PCAP / PCAPNG file, extracts the data itself (packets, TCP streams, HTTP transactions),
 displays it in a dashboard, and lets you ask free-form questions about it using Gemini. Every AI answer comes with
@@ -72,6 +72,7 @@ The tabs are switched from a floating bar at the bottom of the page, one icon pe
 | Packets | Packet list with filtering by protocol / IP / port |
 | HTTP Transactions | Every request with its response: method, host, URI, addresses, ports, status, response time, frames. Clicking a row shows headers, parameters, and the number of TCP segments |
 | TCP Streams | Every TCP connection; selecting a stream shows all its packets and a description (handshake / FIN / RST) |
+| Flows (V2) | All TCP/UDP flows (5-tuple). Selecting a flow shows its endpoints, times and packet count, the basic features of its first 30 packets (charts + table), our own features with what/why for each, and a CSV download of the feature vector |
 | Ask AI | Free-form question, answer, confidence level, and verified evidence |
 | Exposure Report | What an eavesdropper can see: data sent over plain HTTP versus what is visible even over HTTPS (IPs, sizes, SNI) |
 
@@ -123,14 +124,14 @@ protocol (e.g. TLS) they are shown as not available, with the reason.
 |---|---|---|
 | `direction_changes` | How many times the direction changes between consecutive data packets (packets with payload; pure ACKs are skipped). | Counts the turns of the conversation. Request/response protocols (our calc/GPT messages, HTTP/1.1) change direction about twice per request, while a download or a video stream changes direction rarely. |
 | `max_burst` | The longest run of consecutive data packets in the same direction. | Short bursts (1-2) mean small interactive messages; long bursts mean bulk transfer (file download, streaming). It separates chatty from bulk traffic even when the content is encrypted. |
-| `payload_ratio_s2c_c2s` | Payload bytes server->client divided by payload bytes client->server (TCP payload only, so header sizes do not hide the real balance). | Downloads and web pages are far above 1, uploads below 1, a symmetric protocol near 1. In our system a GPT answer makes the ratio much larger than a calc answer. |
+| `payload_ratio_s2c_c2s` | Payload bytes server→client divided by payload bytes client→server (TCP payload only, so header sizes do not hide the real balance). | Downloads and web pages are far above 1, uploads below 1, a symmetric protocol near 1. In our system a GPT answer makes the ratio much larger than a calc answer. |
 | `iat_mean` | Mean time between packets of the window (seconds). | Machine-to-machine traffic on one host has tiny gaps, traffic paced by a person or by retries has large ones. |
 | `iat_std` | Standard deviation of the time between packets of the window (seconds). | Regular timing (low value) fits automatic or periodic traffic, such as the SYN retries of scenario 3; irregular timing fits a person typing requests. |
 | `syn_attempts` | How many SYN packets (without ACK) the client sent. | More than one SYN on the same 5-tuple means the operating system retried a connection that was not answered or was refused. |
 | `outcome` | How the TCP connection ended: refused (only SYN and RST, no payload), reset (RST after a connection), closed (FIN), or open (no end in the capture). | A refused flow is a service that is not available (scenario 3: the server was shut down). Many refused flows to many ports would look like a port scan. |
-| `messages_c2s` | Number of complete JSON messages (lines ending with \n) client->server. | The number of requests. Counted on the reassembled TCP stream, so a message split over several segments still counts once. |
-| `messages_s2c` | Number of complete JSON messages server->client. | The number of responses. Fewer responses than requests means requests that were not answered. |
-| `repeated_requests` | Requests with the same mode and data as an earlier request in the flow (options are ignored, like the proxy's cache key). | Repeats are what a cache can answer. On the client->proxy flow of scenario 2 there is a repeat, while on the proxy->server flow there is none, because the proxy answered it from its cache. |
+| `messages_c2s` | Number of complete JSON messages (lines ending with \n) client→server. | The number of requests. Counted on the reassembled TCP stream, so a message split over several segments still counts once. |
+| `messages_s2c` | Number of complete JSON messages server→client. | The number of responses. Fewer responses than requests means requests that were not answered. |
+| `repeated_requests` | Requests with the same mode and data as an earlier request in the flow (options are ignored, like the proxy's cache key). | Repeats are what a cache can answer. On the client→proxy flow of scenario 2 there is a repeat, while on the proxy→server flow there is none, because the proxy answered it from its cache. |
 | `cache_hits` | Responses with meta.from_cache = true. | Shows where answers come from; together with repeated_requests it shows whether a cache is in the path. |
 | `error_responses` | Responses with ok = false. | Errors such as 'Server unavailable' mark a failing service behind the proxy. |
 | `mean_response_ms` | Mean time from a request to its response (the frames that carried their last byte; requests and responses are matched in order). | Cache hits and calc requests are answered in about a millisecond, GPT requests and failing upstream servers take much longer. |
