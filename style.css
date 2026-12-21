@@ -82,6 +82,10 @@ h2, h3, h4 { font-weight: 650 !important; letter-spacing: -.02em; }
 [data-testid="stCode"] pre, .stCode pre { border-radius: var(--r-md) !important; }
 [data-testid="stAlert"] > div { border-radius: var(--r-md); }
 
+/* V2 feature cards: the feature name, then its value large */
+.feat-name { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 13px; color: var(--ink-2); }
+.feat-value { font-size: 1.6rem; font-weight: 650; letter-spacing: -.02em; color: var(--ink); line-height: 1.25; }
+
 /* buttons: pill-shaped */
 .stButton button, .stDownloadButton button { border-radius: 999px; font-weight: 500; }
 

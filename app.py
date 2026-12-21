@@ -1,12 +1,13 @@
 """
-app.py - PCAP Dashboard V1 (Streamlit)
+app.py - PCAP Dashboard V2 (Streamlit)
 =====================================
 Run with:   streamlit run app.py
 
 Layout
 ------
 Sidebar  : choose a capture (from the captures/ folder or upload), AI settings.
-Tab bar  : Overview | Packets | HTTP Transactions | TCP Streams | Ask AI | Exposure Report
+Tab bar  : Overview | Packets | HTTP Transactions | TCP Streams | Flows | Ask AI | Exposure Report
+           (Flows = V2: general traffic analysis, flows.py + features.py)
            (a floating iOS-style bar at the bottom; only the open tab is drawn)
 Look     : style.css (Apple-style glass) + .streamlit/config.toml (theme colours)
 """
@@ -25,6 +26,8 @@ from dotenv import load_dotenv
 import charts
 from ai_assistant import (DEFAULT_MODEL, ask_gemini, build_context, describe_stream,
                           get_api_key, mask_personal_data, verify_evidence)
+from features import EXTRA_FEATURES, WINDOW, basic_features, extra_features, first_packets
+from flows import find_flows, flow_payload, packets_of_flow
 from pcap_analyzer import CaptureAnalysis, analyze_pcap, stream_timeline
 
 load_dotenv(override=True)      # reads GEMINI_API_KEY from .env (re-read on every rerun)
@@ -49,6 +52,9 @@ PAGES = {
              '<path d="M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5Z"/>'),
     "tcp": ("TCP", "TCP Streams",
             '<path d="M4 8h15m-4-4 4 4-4 4"/><path d="M20 16H5m4-4-4 4 4 4"/>'),
+    "flows": ("Flows", "Flows",
+              '<circle cx="6" cy="5.5" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/>'
+              '<path d="M8.5 5.5H15a3.5 3.5 0 0 1 0 7H9a3.5 3.5 0 0 0 0 7h6.5"/>'),
     "ai": ("Ask AI", "Ask AI",
            '<path d="M11 3.5l1.8 4.7 4.7 1.8-4.7 1.8L11 16.5l-1.8-4.7L4.5 10l4.7-1.8Z"/>'
            '<path d="M18 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8Z"/>'),
@@ -103,6 +109,12 @@ def load_from_bytes(data: bytes, name: str) -> CaptureAnalysis:
     analysis.file_name = name
     analysis.summary["file"] = name
     return analysis
+
+
+@st.cache_data(show_spinner="Splitting into flows…")
+def load_flows(_analysis: CaptureAnalysis, cache_key: tuple):
+    """flows.find_flows, once per capture (cache_key identifies the capture)."""
+    return find_flows(_analysis)
 
 
 def format_bytes(n: float) -> str:
@@ -186,7 +198,7 @@ def forget_selections() -> None:
     nothing stays selected when the user comes back to a tab. (Only the open tab
     is drawn, so Streamlit would also drop them; this makes it explicit.)
     """
-    for key in ("tx_table", "stream_table"):
+    for key in ("tx_table", "stream_table", "flow_table"):
         st.session_state.pop(key, None)
 
 
@@ -354,7 +366,142 @@ if page == "tcp":
                          column_config={"rel_time": st.column_config.NumberColumn("time (s)", format="%.6f")})
 
 # ---------------------------------------------------------------------------
-# Tab 5 - Ask AI (items 30-34)
+# Tab 5 - Flows (V2, assignment 2 part C: sections 11-13)
+# ---------------------------------------------------------------------------
+
+def format_seconds(seconds: float) -> str:
+    """Short duration text: milliseconds under one second, else seconds."""
+    return f"{seconds * 1000:.3f} ms" if seconds < 1 else f"{seconds:.3f} s"
+
+
+def show_feature_card(name: str, value, what: str, why: str) -> None:
+    """One of our features: its value, what it describes and why it is useful."""
+    if value is None:
+        shown = "n/a"
+    elif name.startswith("iat_"):
+        shown = format_seconds(value)
+    elif name == "mean_response_ms":
+        shown = f"{value:,.3f} ms"
+    else:
+        shown = str(value)
+    with st.container(border=True):
+        st.html(f'<div class="feat-name">{name}</div><div class="feat-value">{shown}</div>')
+        st.caption(f"**What:** {what}")
+        st.caption(f"**Why:** {why}")
+
+
+def show_feature_cards(names: list[str], values: dict) -> None:
+    """Feature cards, three per row."""
+    for start in range(0, len(names), 3):
+        cols = st.columns(3)
+        for col, name in zip(cols, names[start:start + 3]):
+            with col:
+                show_feature_card(name, values[name], *EXTRA_FEATURES[name])
+
+
+# the first seven of EXTRA_FEATURES come from packet metadata, the rest from our JSON messages
+METADATA_FEATURES = list(EXTRA_FEATURES)[:7]
+APPLICATION_FEATURES = list(EXTRA_FEATURES)[7:]
+
+
+if page == "flows":
+    flows, flow_packets = load_flows(
+        analysis, (analysis.file_name, summary["packet_count"], summary["start"]))
+    with st.expander("How a flow is defined", icon=":material/info:"):
+        st.markdown(
+            "- **Flow** = bidirectional 5-tuple: the two endpoints (IP, port) and the transport "
+            "protocol (TCP / UDP). Packets without ports (ARP, ICMP) are not in a flow.\n"
+            "- **Client** is decided by the first rule that applies (`client_rule`): "
+            "`SYN` = sent the first SYN without ACK · `well-known` = the side that is *not* on a "
+            "port below 1024 · `first` = sent the first packet.\n"
+            "- **Direction:** `+1` client → server, `−1` server → client.\n"
+            "- Repeated SYN attempts on the same 5-tuple are **one flow** (one `connect()` of the "
+            "application), although Wireshark shows each attempt as its own `tcp.stream`.")
+
+    if flows.empty:
+        st.info("No TCP or UDP flows in this capture.")
+    else:
+        st.caption(f"{len(flows)} flows. **Click a row** to see its features.")
+        table = flows.assign(
+            client=flows["client_ip"] + ":" + flows["client_port"].astype(str),
+            server=flows["server_ip"] + ":" + flows["server_port"].astype(str))
+        flow_event = st.dataframe(
+            table[["flow", "transport", "client", "server", "app_protocol", "start", "end",
+                   "duration", "packets", "bytes", "client_rule"]],
+            hide_index=True, width="stretch", height=min(320, 38 + 35 * len(flows)),
+            on_select="rerun", selection_mode="single-row", key="flow_table",
+            column_config={"duration": st.column_config.NumberColumn("duration (s)", format="%.6f"),
+                           "app_protocol": "app protocol", "client_rule": "client rule"})
+
+        if flow_event.selection.rows:
+            flow = flows.iloc[flow_event.selection.rows[0]]
+            pk = packets_of_flow(flow_packets, int(flow["flow"]))
+
+            # ---- section 11: the flow -------------------------------------
+            st.markdown(f"#### Flow {flow['flow']} · {flow['transport']}")
+            m = st.columns([3, 3, 2, 2])
+            m[0].metric("Client (source)", f"{flow['client_ip']}:{flow['client_port']}")
+            m[1].metric("Server (destination)", f"{flow['server_ip']}:{flow['server_port']}")
+            m[2].metric("Packets", int(flow["packets"]))
+            m[3].metric("Duration", format_seconds(flow["duration"]))
+            st.caption(f"**Start:** {flow['start']} · **End:** {flow['end']} (local time) · "
+                       f"client decided by rule `{flow['client_rule']}` · "
+                       f"{format_bytes(flow['bytes'])} in total")
+
+            # ---- section 12: basic features -------------------------------
+            st.markdown(f"#### Basic features · first {WINDOW} packets")
+            first = first_packets(pk)
+            basic = basic_features(pk)
+            b = st.columns(5)
+            b[0].metric("Packets client → server", basic["pkts_c2s"])
+            b[1].metric("Packets server → client", basic["pkts_s2c"])
+            b[2].metric("Bytes client → server", f"{basic['bytes_c2s']:,}")
+            b[3].metric("Bytes server → client", f"{basic['bytes_s2c']:,}")
+            b[4].metric("Duration (window)", format_seconds(basic["duration"]))
+            if basic["real_packets"] < WINDOW:
+                st.caption(f"The flow has only **{basic['real_packets']}** packets: positions "
+                           f"{basic['real_packets'] + 1}–{WINDOW} are padding (size 0, direction 0, "
+                           "IAT 0). Direction 0 means \"no packet\".")
+            left, right = st.columns(2)
+            left.plotly_chart(charts.flow_sizes(first), width="stretch")
+            right.plotly_chart(charts.flow_iat(first), width="stretch")
+            with st.expander(f"The {WINDOW} packets (size, direction, IAT)"):
+                st.dataframe(first, hide_index=True, width="stretch",
+                             column_config={"iat": st.column_config.NumberColumn("IAT (s)",
+                                                                                 format="%.6f")})
+
+            # ---- section 13: our features ---------------------------------
+            st.markdown("#### Our features")
+            extra, note = extra_features(pk, flow_payload(analysis, flow))
+            st.markdown("##### Metadata")
+            st.caption(f"From packet headers and timing, so they work on encrypted traffic too. "
+                       f"The first five use the {WINDOW}-packet window; `syn_attempts` and "
+                       "`outcome` look at the whole flow.")
+            show_feature_cards(METADATA_FEATURES, extra)
+            st.markdown("##### Application layer")
+            if note:
+                st.info(f"Not available for this flow: {note}. The metadata features above "
+                        "still apply.", icon=":material/info:")
+                with st.expander("What these features would show"):
+                    show_feature_cards(APPLICATION_FEATURES, extra)
+            else:
+                st.caption("From our protocol's JSON messages (one per line), read from the "
+                           "reassembled TCP stream of the whole flow.")
+                show_feature_cards(APPLICATION_FEATURES, extra)
+
+            vector = {"file": analysis.file_name, "flow": int(flow["flow"]),
+                      "client": f"{flow['client_ip']}:{flow['client_port']}",
+                      "server": f"{flow['server_ip']}:{flow['server_port']}",
+                      "transport": flow["transport"], **basic, **extra}
+            st.download_button(
+                "Download the feature vector (CSV)", pd.DataFrame([vector]).to_csv(index=False),
+                file_name=f"{Path(analysis.file_name).stem}_flow{flow['flow']}_features.csv",
+                mime="text/csv", icon=":material/download:")
+        else:
+            st.caption(":material/touch_app: Select a flow in the table to see its features.")
+
+# ---------------------------------------------------------------------------
+# Tab 6 - Ask AI (items 30-34)
 # ---------------------------------------------------------------------------
 
 HEBREW_LETTER = re.compile(r"[֐-׿]")
@@ -471,7 +618,7 @@ if page == "ai":
                 st.dataframe(ev, hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------------------
-# Tab 6 - Exposure report (creative feature)
+# Tab 7 - Exposure report (creative feature)
 # ---------------------------------------------------------------------------
 
 if page == "exposure":

@@ -147,3 +147,56 @@ def encrypted_vs_plain(packets: pd.DataFrame, http_streams: set[int]) -> go.Figu
                       xaxis_title="Bytes", yaxis=dict(autorange="reversed"),
                       **{**BASE_LAYOUT, "height": 230})
     return fig
+
+
+# ---------------------------------------------------------------------------
+# V2: flow charts (first 30 packets of one flow, from features.first_packets)
+# ---------------------------------------------------------------------------
+
+def _shade_padding(fig: go.Figure, table: pd.DataFrame) -> None:
+    """Grey band over the padded positions, so padding is not read as data."""
+    padded = table[table["padded"]]
+    if not padded.empty:
+        fig.add_vrect(x0=padded["position"].min() - 0.5, x1=padded["position"].max() + 0.5,
+                      fillcolor=COLOR_OTHER, opacity=0.08, line_width=0,
+                      annotation_text="padding", annotation_position="top left",
+                      annotation_font_color=COLOR_OTHER)
+
+
+def flow_sizes(table: pd.DataFrame) -> go.Figure:
+    """Size x direction of each packet: up = client→server, down = server→client."""
+    real = table[~table["padded"]]
+    fig = go.Figure()
+    for direction, name, color in ((1, "client → server (+1)", COLOR_MAIN),
+                                   (-1, "server → client (−1)", COLOR_SECOND)):
+        part = real[real["direction"] == direction]
+        fig.add_bar(x=part["position"], y=part["size"] * direction, name=name,
+                    marker=dict(color=color, cornerradius=3),
+                    customdata=part[["frame", "size"]],
+                    hovertemplate=("packet %{x} · frame %{customdata[0]}<br>"
+                                   "%{customdata[1]} bytes<extra>" + name + "</extra>"))
+    _shade_padding(fig, table)
+    fig.update_layout(title="Packet size × direction (first 30 packets)",
+                      xaxis_title="Packet position in the flow", yaxis_title="Bytes × direction",
+                      barmode="relative", legend=dict(orientation="h", y=-0.25),
+                      xaxis=dict(range=[0.5, len(table) + 0.5], dtick=5),
+                      **BASE_LAYOUT)
+    return fig
+
+
+def flow_iat(table: pd.DataFrame) -> go.Figure:
+    """Inter-arrival time before each packet, in milliseconds."""
+    real = table[~table["padded"]]
+    fig = go.Figure(go.Bar(
+        x=real["position"], y=real["iat"] * 1000,
+        marker=dict(color=[COLOR_MAIN if d == 1 else COLOR_SECOND for d in real["direction"]],
+                    cornerradius=3),
+        customdata=real["frame"],
+        hovertemplate="packet %{x} · frame %{customdata}<br>IAT %{y:.3f} ms<extra></extra>",
+    ))
+    _shade_padding(fig, table)
+    fig.update_layout(title="IAT: time since the previous packet (ms)",
+                      xaxis_title="Packet position in the flow", yaxis_title="Milliseconds",
+                      xaxis=dict(range=[0.5, len(table) + 0.5], dtick=5),
+                      **BASE_LAYOUT)
+    return fig
