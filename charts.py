@@ -15,14 +15,27 @@ import plotly.graph_objects as go
 # A small, colour-blind-safe palette. One hue is used for "normal" data;
 # red is reserved for problems (errors / missing responses) and is always
 # paired with a text label, so colour is never the only signal.
-COLOR_MAIN = "#2a78d6"
-COLOR_SECOND = "#eb6834"
-COLOR_PROBLEM = "#e34948"
+COLOR_MAIN = "#0071E3"       # Apple system blue
+COLOR_SECOND = "#FF9F0A"     # Apple system orange
+COLOR_PROBLEM = "#FF3B30"    # Apple system red
+COLOR_OTHER = "#8E8E93"      # Apple system grey
 
+FONT = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+GRID = "rgba(60, 60, 67, .12)"
+
+# Transparent backgrounds, so the charts sit on the page's glass cards.
 BASE_LAYOUT = dict(
-    margin=dict(l=10, r=10, t=40, b=10),
-    hoverlabel=dict(font_size=13),
+    margin=dict(l=10, r=10, t=48, b=10),
+    hoverlabel=dict(font_size=13, font_family=FONT, bgcolor="white", bordercolor=GRID),
     height=340,
+    paper_bgcolor="rgba(0,0,0,0)",
+    plot_bgcolor="rgba(0,0,0,0)",
+    font=dict(family=FONT, color="#1D1D1F", size=13),
+    title_font=dict(size=16, color="#1D1D1F"),
+    # axis colours go in a template, so charts can still pass their own xaxis / yaxis
+    template=go.layout.Template(layout=dict(
+        xaxis=dict(gridcolor=GRID, zerolinecolor=GRID, linecolor=GRID),
+        yaxis=dict(gridcolor=GRID, zerolinecolor=GRID, linecolor=GRID))),
 )
 
 
@@ -125,7 +138,7 @@ def encrypted_vs_plain(packets: pd.DataFrame, http_streams: set[int]) -> go.Figu
     total = share.sum() or 1
     fig = go.Figure(go.Bar(
         x=share.values, y=share.index, orientation="h",
-        marker=dict(color=[COLOR_MAIN, COLOR_SECOND, "#8a8984"], cornerradius=4),
+        marker=dict(color=[COLOR_MAIN, COLOR_SECOND, COLOR_OTHER], cornerradius=4),
         text=[f"{v:,} B ({v / total:.0%})" for v in share.values],
         textposition="outside", cliponaxis=False,
         hovertemplate="%{y}: %{x:,} bytes<extra></extra>",
