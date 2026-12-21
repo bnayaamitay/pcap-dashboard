@@ -51,12 +51,14 @@ python -m pytest -v
 | `pcap_analyzer.py` | Reading the capture, TCP reassembly, HTTP parsing, request↔response matching, TLS SNI extraction |
 | `ai_assistant.py` | Building the AI context, the prompt, calling Gemini, and verifying the evidence |
 | `flows.py` | V2: splitting the capture into flows (5-tuple), client/server, packet direction |
+| `features.py` | V2: features of one flow (first 30 packets, plus our own features) |
 | `charts.py` | Charts (Plotly) |
 | `app.py` | Dashboard UI (Streamlit), including the bottom tab bar and its icons |
 | `style.css` | Apple-style look: frosted-glass cards, sidebar and floating tab bar |
 | `.streamlit/config.toml` | Theme colours and font |
 | `tests/test_analyzer.py` | Tests against the results of the manual part |
 | `tests/test_flows.py` | V2 flow tests on the assignment 2 recordings, checked against Wireshark |
+| `tests/test_features.py` | V2 feature tests (per-direction values checked with tshark) |
 | `captures/` | The capture files we used (`הקלטה 1-6`: assignment 1; `scenario1-3`: assignment 2, part B) |
 
 ## What the dashboard shows
@@ -93,6 +95,22 @@ source port (59447), and every attempt is answered with RST. The proxy sends its
 one action of the application. Wireshark starts a new `tcp.stream` on every SYN after an RST, so it
 shows the same packets as 5 streams (`tcp.stream` 4–8). A flow of SYN/RST only, with no payload, means
 the service was unavailable.
+
+### Basic feature set (first 30 packets)
+
+| Feature | Meaning |
+|---|---|
+| `size_1..30` | Frame length of each packet in bytes (Wireshark's "Length") |
+| `dir_1..30` | `+1` client → server, `-1` server → client |
+| `iat_1..30` | Seconds since the previous packet of the same flow (either direction); `0` for the first |
+| `pkts_c2s`, `pkts_s2c` | Packets in each direction |
+| `bytes_c2s`, `bytes_s2c` | Bytes (sum of frame lengths) in each direction |
+| `duration` | Time from the first to the last packet of the window |
+| `real_packets` | How many of the 30 positions hold a real packet |
+
+All of them use the same window: the first 30 packets. **Fewer than 30 packets:** the missing positions
+are padded with size `0`, direction `0` and IAT `0`. Direction `0` means "no packet", so padding is never
+mistaken for a real packet, and every flow gives a vector of the same length (96 values).
 
 ## How the AI part works
 
