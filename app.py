@@ -421,10 +421,13 @@ if page == "flows":
     if flows.empty:
         st.info("No TCP or UDP flows in this capture.")
     else:
-        st.caption(f"{len(flows)} flows. **Click a row** to see its features.")
+        st.caption(f"{len(flows)} flow{'s' if len(flows) != 1 else ''}. "
+                   "**Click a row** to see its features. (Times are local; the date is in "
+                   "the header above.)")
         table = flows.assign(
             client=flows["client_ip"] + ":" + flows["client_port"].astype(str),
-            server=flows["server_ip"] + ":" + flows["server_port"].astype(str))
+            server=flows["server_ip"] + ":" + flows["server_port"].astype(str),
+            start=flows["start"].str[11:], end=flows["end"].str[11:])    # time of day only
         flow_event = st.dataframe(
             table[["flow", "transport", "client", "server", "app_protocol", "start", "end",
                    "duration", "packets", "bytes", "client_rule"]],
@@ -466,7 +469,7 @@ if page == "flows":
             left.plotly_chart(charts.flow_sizes(first), width="stretch")
             right.plotly_chart(charts.flow_iat(first), width="stretch")
             with st.expander(f"The {WINDOW} packets (size, direction, IAT)"):
-                st.dataframe(first, hide_index=True, width="stretch",
+                st.dataframe(first, hide_index=True, width="stretch", height=38 + 35 * WINDOW,
                              column_config={"iat": st.column_config.NumberColumn("IAT (s)",
                                                                                  format="%.6f")})
 
