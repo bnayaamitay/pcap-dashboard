@@ -50,12 +50,14 @@ python -m pytest -v
 |---|---|
 | `pcap_analyzer.py` | Reading the capture, TCP reassembly, HTTP parsing, request↔response matching, TLS SNI extraction |
 | `ai_assistant.py` | Building the AI context, the prompt, calling Gemini, and verifying the evidence |
+| `flows.py` | V2: splitting the capture into flows (5-tuple), client/server, packet direction |
 | `charts.py` | Charts (Plotly) |
 | `app.py` | Dashboard UI (Streamlit), including the bottom tab bar and its icons |
 | `style.css` | Apple-style look: frosted-glass cards, sidebar and floating tab bar |
 | `.streamlit/config.toml` | Theme colours and font |
 | `tests/test_analyzer.py` | Tests against the results of the manual part |
-| `captures/` | The capture files we used |
+| `tests/test_flows.py` | V2 flow tests on the assignment 2 recordings, checked against Wireshark |
+| `captures/` | The capture files we used (`הקלטה 1-6`: assignment 1; `scenario1-3`: assignment 2, part B) |
 
 ## What the dashboard shows
 
@@ -70,6 +72,27 @@ The tabs are switched from a floating bar at the bottom of the page, one icon pe
 | TCP Streams | Every TCP connection; selecting a stream shows all its packets and a description (handshake / FIN / RST) |
 | Ask AI | Free-form question, answer, confidence level, and verified evidence |
 | Exposure Report | What an eavesdropper can see: data sent over plain HTTP versus what is visible even over HTTPS (IPs, sizes, SNI) |
+
+## Version 2: flows (assignment 2, part C)
+
+**Flow definition.** A flow is a bidirectional 5-tuple: the two endpoints (IP, port) and the transport
+protocol (TCP / UDP). Packets in both directions belong to the same flow. Packets without ports
+(ARP, ICMP) are not part of a flow.
+
+**Client and server** are decided by the first rule that applies (shown per flow as `client_rule`):
+1. `SYN`: the side that sent the first SYN without ACK;
+2. `well-known`: if exactly one side uses a port below 1024, the other side is the client (e.g. DNS);
+3. `first`: the sender of the first packet.
+
+**Direction** of a packet: `+1` = client → server, `-1` = server → client.
+
+**Why one flow where Wireshark shows five.** In `scenario3_server_down` the proxy calls `connect()` once
+to the stopped server. Windows retries the SYN by itself, about every 0.5 s, 5 times from the same
+source port (59447), and every attempt is answered with RST. The proxy sends its error to the client
+(frame 49) only after the fifth RST. By the pure 5-tuple these 10 packets are **one flow**, which matches the
+one action of the application. Wireshark starts a new `tcp.stream` on every SYN after an RST, so it
+shows the same packets as 5 streams (`tcp.stream` 4–8). A flow of SYN/RST only, with no payload, means
+the service was unavailable.
 
 ## How the AI part works
 
