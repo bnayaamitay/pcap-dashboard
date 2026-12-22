@@ -16,6 +16,10 @@ the same source port (59447), each answered by RST. By the pure 5-tuple this is
 ONE flow (10 packets), which matches the one action of the application.
 Wireshark instead starts a new tcp.stream on every new SYN after an RST, so it
 shows the same packets as 5 streams (tcp.stream 4-8).
+The price of the pure 5-tuple: if the operating system later reuses the same
+source port for a separate connection to the same server, that connection
+joins the same flow. Ending a flow at FIN / RST (like tcp.stream) would avoid
+that, but would split one connect() of the application into 5 flows.
 
 Client / server
 ---------------

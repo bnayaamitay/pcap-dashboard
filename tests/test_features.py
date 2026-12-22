@@ -137,6 +137,16 @@ def test_scenario2_cache_saves_a_request_to_the_server():
     assert client_proxy["modes"] == "calc: 2, gpt: 1"
 
 
+def test_scenario2_response_time_per_mode():
+    """The mean mixes two fast calc answers with one slow GPT answer; per mode it does not."""
+    (client_proxy, _), _ = extras_of("scenario2_server_proxy.pcapng")
+    # request -> response frames (times from tshark): calc 4->13 and 15->17, gpt 19->25
+    calc_ms = ((0.0288334 - 0.0234799) + (0.0315165 - 0.0312385)) / 2 * 1000
+    gpt_ms = (3.4842636 - 0.0316219) * 1000
+    assert client_proxy["mean_response_ms"] == pytest.approx((2 * calc_ms + gpt_ms) / 3, abs=0.002)
+    assert client_proxy["response_ms_by_mode"] == f"calc: {calc_ms:,.3f} ms, gpt: {gpt_ms:,.3f} ms"
+
+
 def test_scenario3_refused_flow_and_error():
     results = extras_of("scenario3_server_down.pcapng")
     refused, note = results[4]
