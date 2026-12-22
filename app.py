@@ -582,7 +582,10 @@ def show_flow_definition() -> None:
             "port below 1024 · `first` = sent the first packet.\n"
             "- **Direction:** `+1` client → server, `−1` server → client.\n"
             "- Repeated SYN attempts on the same 5-tuple are **one flow** (one `connect()` of the "
-            "application), although Wireshark shows each attempt as its own `tcp.stream`.")
+            "application), although Wireshark shows each attempt as its own `tcp.stream`. "
+            "The price: a later, separate connection that reuses the same source port would "
+            "join the same flow.\n"
+            "- Flows are numbered from 0, in the order of their first packet.")
 
 
 def choose_flow(flows: pd.DataFrame) -> pd.Series | None:

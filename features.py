@@ -148,7 +148,7 @@ EXTRA_FEATURES: dict[str, tuple[str, str]] = {
     "iat_std": (
         "Standard deviation of the time between packets of the window (seconds).",
         "Regular timing (low value) fits automatic or periodic traffic, such as the "
-        "SYN retries of scenario 3; irregular timing fits a person typing requests."),
+        "SYN retries of a refused connection; irregular timing fits a person typing requests."),
     "syn_attempts": (
         "How many SYN packets (without ACK) the client sent.",
         "More than one SYN on the same 5-tuple means the operating system retried a "
@@ -156,8 +156,8 @@ EXTRA_FEATURES: dict[str, tuple[str, str]] = {
     "outcome": (
         "How the TCP connection ended: refused (only SYN and RST, no payload), "
         "reset (RST after a connection), closed (FIN), or open (no end in the capture).",
-        "A refused flow is a service that is not available (scenario 3: the server "
-        "was shut down). Many refused flows to many ports would look like a port scan."),
+        "A refused flow is a service that is not available, for example a server that "
+        "was shut down. Many refused flows to many ports would look like a port scan."),
     "messages_c2s": (
         "Number of complete JSON messages (lines ending with \\n) client→server.",
         "The number of requests. Counted on the reassembled TCP stream, so a message "
@@ -169,9 +169,9 @@ EXTRA_FEATURES: dict[str, tuple[str, str]] = {
     "repeated_requests": (
         "Requests with the same mode and data as an earlier request in the flow "
         "(options are ignored, like the proxy's cache key).",
-        "Repeats are what a cache can answer. On the client→proxy flow of scenario 2 "
-        "there is a repeat, while on the proxy→server flow there is none, because the "
-        "proxy answered it from its cache."),
+        "Repeats are what a cache can answer. When the client→proxy flow has repeats "
+        "and the proxy→server flow behind it does not, the proxy answered them from "
+        "its cache."),
     "cache_hits": (
         "Responses with meta.from_cache = true.",
         "Shows where answers come from; together with repeated_requests it shows "
@@ -183,7 +183,13 @@ EXTRA_FEATURES: dict[str, tuple[str, str]] = {
         "Mean time from a request to its response (the frames that carried their "
         "last byte; requests and responses are matched in order).",
         "Cache hits and calc requests are answered in about a millisecond, GPT "
-        "requests and failing upstream servers take much longer."),
+        "requests and failing upstream servers take much longer. One slow answer "
+        "pulls the mean far up, so response_ms_by_mode shows the time of each mode."),
+    "response_ms_by_mode": (
+        "Mean response time for each mode (calc / gpt) separately.",
+        "A flow with fast calc answers and one slow GPT answer has a mean that fits "
+        "neither; split by mode, each time describes real requests. A slow calc "
+        "answer then stands out (for example a server that is down behind the proxy)."),
     "modes": (
         "How many requests of each mode (calc / gpt).",
         "The kind of work requested; GPT requests have bigger and slower answers."),
@@ -304,7 +310,7 @@ def json_messages(data: bytes, chunks: list) -> list[dict]:
 
 
 APPLICATION_KEYS = ("messages_c2s", "messages_s2c", "repeated_requests", "cache_hits",
-                    "error_responses", "mean_response_ms", "modes")
+                    "error_responses", "mean_response_ms", "response_ms_by_mode", "modes")
 
 
 def _repeats_and_modes(requests: list[dict]) -> tuple[int, Counter]:
@@ -347,6 +353,30 @@ def _mean_response_ms(requests: list[dict], responses: list[dict]) -> float | No
     return round(sum(delays) / len(delays), 3) if delays else NOT_AVAILABLE
 
 
+def _response_ms_by_mode(requests: list[dict], responses: list[dict]) -> str | None:
+    """
+    The mean response time of each mode, in milliseconds.
+
+    Requests and responses are matched in order, like in _mean_response_ms.
+
+    Args:
+        requests, responses: the messages of the two directions (from json_messages).
+    Returns:
+        Text such as "calc: 2.816 ms, gpt: 3,452.642 ms", or NOT_AVAILABLE when
+        nothing can be matched.
+    """
+    delays_by_mode: dict[str, list[float]] = {}
+    for request, response in zip(requests, responses):
+        if request["time"] is None or response["time"] is None:
+            continue
+        mode = str(request["json"].get("mode"))
+        delays_by_mode.setdefault(mode, []).append((response["time"] - request["time"]) * 1000)
+    if not delays_by_mode:
+        return NOT_AVAILABLE
+    return ", ".join(f"{mode}: {sum(delays) / len(delays):,.3f} ms"
+                     for mode, delays in sorted(delays_by_mode.items()))
+
+
 def _application_features(payload: dict[str, tuple[bytes, list]]) -> tuple[dict, str | None]:
     """
     The features of our JSON-lines protocol.
@@ -374,6 +404,7 @@ def _application_features(payload: dict[str, tuple[bytes, list]]) -> tuple[dict,
         "cache_hits": sum(1 for m in meta if m.get("from_cache") is True),
         "error_responses": sum(1 for response in responses if response["json"].get("ok") is False),
         "mean_response_ms": _mean_response_ms(requests, responses),
+        "response_ms_by_mode": _response_ms_by_mode(requests, responses),
         "modes": ", ".join(f"{mode}: {count}" for mode, count in sorted(modes.items())) or "-",
     }, None
 
