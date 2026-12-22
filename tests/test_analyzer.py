@@ -1,6 +1,6 @@
 """
 Tests that compare the automatic analysis with values we found manually in
-Wireshark (parts A + B of the assignment). Run with:  python -m pytest -v
+Wireshark. Run with:  python -m pytest -v
 """
 
 import sys

@@ -38,7 +38,7 @@ MAX_STREAM_PACKETS_IN_CONTEXT = 120
 MAX_TLS_STREAMS_IN_CONTEXT = 40
 TIMESTAMP_TOLERANCE_S = 0.002   # allowed difference when checking a cited timestamp
 
-SYSTEM_PROMPT = """You are a network-traffic analyst helping a student understand a packet capture.
+SYSTEM_PROMPT = """You are a network-traffic analyst helping someone understand a packet capture.
 
 RULES:
 1. Answer ONLY from the JSON context you are given. It was extracted from the capture by

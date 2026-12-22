@@ -260,7 +260,7 @@ def show_welcome() -> None:
 
 
 def show_header(analysis: CaptureAnalysis) -> None:
-    """The file name and the capture-level metrics above every tab (assignment 1, item 24)."""
+    """The file name and the capture-level metrics above every tab ."""
     summary = analysis.summary
     st.markdown('<p class="eyebrow">PCAP Dashboard</p>', unsafe_allow_html=True)
     st.title(analysis.file_name)
@@ -318,7 +318,7 @@ def choose_page() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Tab 1 - Overview (assignment 1, items 25-26)
+# Tab 1 - Overview
 # ---------------------------------------------------------------------------
 
 def show_overview_page(analysis: CaptureAnalysis) -> None:
@@ -394,7 +394,7 @@ def show_packets_page(analysis: CaptureAnalysis) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tab 3 - HTTP transactions (assignment 1, items 27-29)
+# Tab 3 - HTTP transactions
 # ---------------------------------------------------------------------------
 
 def show_request(tx: pd.Series) -> None:
@@ -525,7 +525,7 @@ def show_tcp_page(analysis: CaptureAnalysis) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tab 5 - Flows (V2, assignment 2 part C: sections 11-13)
+# Tab 5 - Flows (V2: flow identification, basic features, our own features)
 # ---------------------------------------------------------------------------
 
 # the first seven of EXTRA_FEATURES come from packet metadata, the rest from our JSON messages
@@ -590,7 +590,7 @@ def show_flow_definition() -> None:
 
 def choose_flow(flows: pd.DataFrame) -> pd.Series | None:
     """
-    The flows table (section 11), where the user picks a flow.
+    The flows table, where the user picks a flow.
 
     Args:
         flows: one row per flow, from find_flows.
@@ -617,7 +617,7 @@ def choose_flow(flows: pd.DataFrame) -> pd.Series | None:
 
 
 def show_flow_summary(flow: pd.Series) -> None:
-    """Section 11: client and server, packets, duration, start and end of the selected flow."""
+    """Client and server, packets, duration, start and end of the selected flow."""
     st.markdown(f"#### Flow {flow['flow']} · {flow['transport']}")
     columns = st.columns([3, 3, 2, 2])
     columns[0].metric("Client (source)", f"{flow['client_ip']}:{flow['client_port']}")
@@ -631,7 +631,7 @@ def show_flow_summary(flow: pd.Series) -> None:
 
 def show_basic_features(flow_packets: pd.DataFrame) -> dict:
     """
-    Section 12: the basic features of the first WINDOW packets, two charts and the packet table.
+    The basic features of the first WINDOW packets, two charts and the packet table.
 
     Args:
         flow_packets: the packets of the selected flow.
@@ -664,7 +664,7 @@ def show_basic_features(flow_packets: pd.DataFrame) -> dict:
 def show_extra_features(analysis: CaptureAnalysis, flow: pd.Series,
                         flow_packets: pd.DataFrame) -> dict:
     """
-    Section 13: our own features, as cards (metadata first, then application layer).
+    Our own features, as cards (metadata first, then application layer).
 
     Args:
         analysis: the capture (for the reassembled payload of the flow).
@@ -707,7 +707,7 @@ def offer_feature_download(analysis: CaptureAnalysis, flow: pd.Series, basic: di
 
 
 def show_flows_page(analysis: CaptureAnalysis) -> None:
-    """The flows of the capture; for the selected flow, sections 11, 12 and 13 of the assignment."""
+    """The flows of the capture; for the selected flow, its details, basic features and our own features."""
     flows, flow_packets = load_flows(analysis, capture_key(analysis))
     show_flow_definition()
     if flows.empty:
@@ -726,7 +726,7 @@ def show_flows_page(analysis: CaptureAnalysis) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tab 6 - Ask AI (assignment 1, items 30-34)
+# Tab 6 - Ask AI
 # ---------------------------------------------------------------------------
 
 HEBREW_LETTER = re.compile(r"[֐-׿]")

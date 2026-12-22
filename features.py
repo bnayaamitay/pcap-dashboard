@@ -1,11 +1,11 @@
 """
-features.py - Dashboard V2: flow features (assignment 2, sections 12-13)
-=======================================================================
+features.py - Dashboard V2: flow features
+=========================================
 Works on the packets of ONE flow, as returned by flows.packets_of_flow()
 (columns: frame, time, length, direction, tcp_flags, payload_len, ...).
 
-Basic feature set (section 12)
-------------------------------
+Basic feature set
+-----------------
 Only the first N = 30 packets of the flow are used (the "window"):
   size_i       frame length of packet i in bytes (Wireshark's "Length" column)
   dir_i        +1 = client -> server, -1 = server -> client
@@ -82,7 +82,7 @@ def first_packets(flow_packets: pd.DataFrame, n: int = WINDOW) -> pd.DataFrame:
 
 def basic_features(flow_packets: pd.DataFrame, n: int = WINDOW) -> dict:
     """
-    The section 12 feature vector of one flow.
+    The basic feature vector of one flow.
 
     Args:
         flow_packets: the packets of one flow (from flows.packets_of_flow).
@@ -114,7 +114,7 @@ def basic_features(flow_packets: pd.DataFrame, n: int = WINDOW) -> dict:
 
 
 # ===========================================================================
-# Our own features (section 13)
+# Our own features
 # ===========================================================================
 # Metadata features use the same first-30-packet window as the basic set, and
 # also work on encrypted traffic. Application features read the messages of our
@@ -446,7 +446,7 @@ def _metadata_features(flow_packets: pd.DataFrame, n: int) -> dict:
 def extra_features(flow_packets: pd.DataFrame, payload: dict[str, tuple[bytes, list]],
                    n: int = WINDOW) -> tuple[dict, str | None]:
     """
-    Our own features of one flow (section 13).
+    Our own features of one flow.
 
     Args:
         flow_packets: the packets of the flow (from flows.packets_of_flow).

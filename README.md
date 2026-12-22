@@ -56,11 +56,11 @@ python -m pytest -v
 | `app.py` | Dashboard UI (Streamlit), including the bottom tab bar and its icons |
 | `style.css` | Apple-style look: frosted-glass cards, sidebar and floating tab bar |
 | `.streamlit/config.toml` | Theme colours and font |
-| `tests/test_analyzer.py` | Tests against the results of the manual part |
-| `tests/test_flows.py` | V2 flow tests on the assignment 2 recordings, checked against Wireshark |
+| `tests/test_analyzer.py` | Analyzer tests against values checked manually in Wireshark |
+| `tests/test_flows.py` | V2 flow tests on the client / proxy / server captures, checked against Wireshark |
 | `tests/test_features.py` | V2 feature tests (per-direction values checked with tshark) |
-| `docs/flow_features_he.md` | Hebrew write-up of V2 for the assignment 2 report (flow definition, features, screenshot list) |
-| `captures/` | The capture files we used (`הקלטה 1-6`: assignment 1; `scenario1-3`: assignment 2, part B) |
+| `docs/flow_features.md` | V2 in depth: flow definition, every feature, worked examples from the sample captures |
+| `captures/` | Sample captures: `הקלטה 1-6` are web browsing over HTTP and HTTPS; `scenario1-3` are a JSON-over-TCP client, caching proxy and server (see `docs/flow_features.md`) |
 
 ## What the dashboard shows
 
@@ -77,11 +77,13 @@ The tabs are switched from a floating bar at the bottom of the page, one icon pe
 | Ask AI | Free-form question, answer, confidence level, and verified evidence |
 | Exposure Report | What an eavesdropper can see: data sent over plain HTTP versus what is visible even over HTTPS (IPs, sizes, SNI) |
 
-## Version 2: flows (assignment 2, part C)
+## Version 2: flows
+
+A short summary; [docs/flow_features.md](docs/flow_features.md) has the full reasoning and worked examples.
 
 **Flow definition.** A flow is a bidirectional 5-tuple: the two endpoints (IP, port) and the transport
 protocol (TCP / UDP). Packets in both directions belong to the same flow. Packets without ports
-(ARP, ICMP) are not part of a flow.
+(ARP, ICMP) are not part of a flow. Flows are numbered from 0, in the order of their first packet.
 
 **Client and server** are decided by the first rule that applies (shown per flow as `client_rule`):
 1. `SYN`: the side that sent the first SYN without ACK;
@@ -96,7 +98,9 @@ source port (59447), and every attempt is answered with RST. The proxy sends its
 (frame 49) only after the fifth RST. By the pure 5-tuple these 10 packets are **one flow**, which matches the
 one action of the application. Wireshark starts a new `tcp.stream` on every SYN after an RST, so it
 shows the same packets as 5 streams (`tcp.stream` 4–8). A flow of SYN/RST only, with no payload, means
-the service was unavailable.
+the service was unavailable. The price of the pure 5-tuple: if the operating system later reuses the same
+source port for a separate connection to the same server, that connection joins the same flow. Ending a flow
+at FIN / RST, as `tcp.stream` does, would avoid that, but would split one `connect()` into five flows.
 
 ### Basic feature set (first 30 packets)
 
@@ -127,15 +131,16 @@ protocol (e.g. TLS) they are shown as not available, with the reason.
 | `max_burst` | The longest run of consecutive data packets in the same direction. | Short bursts (1-2) mean small interactive messages; long bursts mean bulk transfer (file download, streaming). It separates chatty from bulk traffic even when the content is encrypted. |
 | `payload_ratio_s2c_c2s` | Payload bytes server→client divided by payload bytes client→server (TCP payload only, so header sizes do not hide the real balance). | Downloads and web pages are far above 1, uploads below 1, a symmetric protocol near 1. In our system a GPT answer makes the ratio much larger than a calc answer. |
 | `iat_mean` | Mean time between packets of the window (seconds). | Machine-to-machine traffic on one host has tiny gaps, traffic paced by a person or by retries has large ones. |
-| `iat_std` | Standard deviation of the time between packets of the window (seconds). | Regular timing (low value) fits automatic or periodic traffic, such as the SYN retries of scenario 3; irregular timing fits a person typing requests. |
+| `iat_std` | Standard deviation of the time between packets of the window (seconds). | Regular timing (low value) fits automatic or periodic traffic, such as the SYN retries of a refused connection; irregular timing fits a person typing requests. |
 | `syn_attempts` | How many SYN packets (without ACK) the client sent. | More than one SYN on the same 5-tuple means the operating system retried a connection that was not answered or was refused. |
-| `outcome` | How the TCP connection ended: refused (only SYN and RST, no payload), reset (RST after a connection), closed (FIN), or open (no end in the capture). | A refused flow is a service that is not available (scenario 3: the server was shut down). Many refused flows to many ports would look like a port scan. |
+| `outcome` | How the TCP connection ended: refused (only SYN and RST, no payload), reset (RST after a connection), closed (FIN), or open (no end in the capture). | A refused flow is a service that is not available, for example a server that was shut down. Many refused flows to many ports would look like a port scan. |
 | `messages_c2s` | Number of complete JSON messages (lines ending with \n) client→server. | The number of requests. Counted on the reassembled TCP stream, so a message split over several segments still counts once. |
 | `messages_s2c` | Number of complete JSON messages server→client. | The number of responses. Fewer responses than requests means requests that were not answered. |
-| `repeated_requests` | Requests with the same mode and data as an earlier request in the flow (options are ignored, like the proxy's cache key). | Repeats are what a cache can answer. On the client→proxy flow of scenario 2 there is a repeat, while on the proxy→server flow there is none, because the proxy answered it from its cache. |
+| `repeated_requests` | Requests with the same mode and data as an earlier request in the flow (options are ignored, like the proxy's cache key). | Repeats are what a cache can answer. When the client→proxy flow has repeats and the proxy→server flow behind it does not, the proxy answered them from its cache. |
 | `cache_hits` | Responses with meta.from_cache = true. | Shows where answers come from; together with repeated_requests it shows whether a cache is in the path. |
 | `error_responses` | Responses with ok = false. | Errors such as 'Server unavailable' mark a failing service behind the proxy. |
-| `mean_response_ms` | Mean time from a request to its response (the frames that carried their last byte; requests and responses are matched in order). | Cache hits and calc requests are answered in about a millisecond, GPT requests and failing upstream servers take much longer. |
+| `mean_response_ms` | Mean time from a request to its response (the frames that carried their last byte; requests and responses are matched in order). | Cache hits and calc requests are answered in about a millisecond, GPT requests and failing upstream servers take much longer. One slow answer pulls the mean far up, so response_ms_by_mode shows the time of each mode. |
+| `response_ms_by_mode` | Mean response time for each mode (calc / gpt) separately. | A flow with fast calc answers and one slow GPT answer has a mean that fits neither; split by mode, each time describes real requests. A slow calc answer then stands out (for example a server that is down behind the proxy). |
 | `modes` | How many requests of each mode (calc / gpt). | The kind of work requested; GPT requests have bigger and slower answers. |
 
 ## How the AI part works

@@ -1,6 +1,6 @@
 """
-flows.py - Dashboard V2: general traffic analysis, part 1 (assignment 2, section 11)
-===================================================================================
+flows.py - Dashboard V2: splitting a capture into flows
+=======================================================
 Splits a capture into flows and decides, for every flow, who is the client and
 who is the server, so each packet gets a direction.
 
@@ -10,9 +10,10 @@ A flow is a **bidirectional 5-tuple**: the two endpoints (IP address, port) and
 the transport protocol (TCP or UDP). Packets A->B and B->A belong to the same
 flow. Packets without ports (ARP, ICMP, ...) are not part of any flow.
 
-Note: one TCP 5-tuple can hold several connection attempts. In scenario 3 the
-proxy calls connect() once, and Windows retries the SYN by itself, 5 times from
-the same source port (59447), each answered by RST. By the pure 5-tuple this is
+Note: one TCP 5-tuple can hold several connection attempts. In
+scenario3_server_down.pcapng the proxy calls connect() once, and Windows
+retries the SYN by itself, 5 times from the same source port (59447), each
+answered by RST. By the pure 5-tuple this is
 ONE flow (10 packets), which matches the one action of the application.
 Wireshark instead starts a new tcp.stream on every new SYN after an RST, so it
 shows the same packets as 5 streams (tcp.stream 4-8).

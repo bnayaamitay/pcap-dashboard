@@ -1,5 +1,5 @@
 """
-Tests for flows.py (assignment 2, section 11) on the part-B recordings.
+Tests for flows.py on the client / proxy / server captures (scenario1-3).
 Expected values were checked in Wireshark (Statistics -> Conversations -> TCP).
 """
 
