@@ -1,5 +1,5 @@
 """
-Tests for features.py (assignment 2, sections 12-13).
+Tests for features.py.
 Per-direction counts and bytes were checked with tshark, e.g.
   tshark -r scenario1_server_only.pcapng -Y "tcp.srcport==59434" -T fields -e frame.len
 """
@@ -94,7 +94,7 @@ def test_long_flow_is_cut_to_30_packets():
 
 
 # ---------------------------------------------------------------------------
-# Our own features (section 13)
+# Our own features
 # ---------------------------------------------------------------------------
 
 def extras_of(name):
